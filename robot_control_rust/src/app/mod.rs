@@ -55,8 +55,9 @@ pub enum LogDirection {
     Info,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum DisplayMode {
+    #[default]
     Hex,
     Ascii,
     Mixed,
@@ -836,70 +837,21 @@ impl AppState {
             .iter()
             .position(|t| *t == self.active_tab)
             .unwrap_or(0);
+        let mut ui = self.ui.clone();
+        ui.motion_level_idx = ui.motion_level_idx.min(3);
+        ui.ui_scale_percent = ui
+            .ui_scale_percent
+            .clamp(MIN_UI_SCALE_PERCENT, MAX_UI_SCALE_PERCENT);
         UserPreferences {
             schema_version: 2,
             language: self.language,
             dark_mode: self.dark_mode,
             high_contrast: self.high_contrast,
-            sidebar_expanded: self.ui.sidebar_expanded,
-            motion_level_idx: self.ui.motion_level_idx.min(3),
             active_tab_idx,
             presets: self.control.presets.clone(),
-            parser_auto_parse: self.ui.parser_auto_parse,
-            display_mode: self.ui.display_mode,
-            llm_api_url: self.ui.llm_api_url.clone(),
-            llm_model_name: self.ui.llm_model_name.clone(),
             active_conn: self.conn.active_conn,
             serial_config: self.conn.serial.config.clone(),
-            tcp_host: self.ui.tcp_host.clone(),
-            tcp_port_text: self.ui.tcp_port_text.clone(),
-            tcp_is_server: self.ui.tcp_is_server,
-            udp_local_port_text: self.ui.udp_local_port_text.clone(),
-            udp_remote_host: self.ui.udp_remote_host.clone(),
-            udp_remote_port_text: self.ui.udp_remote_port_text.clone(),
-            auto_newline: self.ui.auto_newline,
-            auto_reconnect_enabled: self.ui.auto_reconnect_enabled,
-            auto_reconnect_interval_ms: self.ui.auto_reconnect_interval_ms,
-            quick_cmd_1: self.ui.quick_cmd_1.clone(),
-            quick_cmd_2: self.ui.quick_cmd_2.clone(),
-            quick_cmd_3: self.ui.quick_cmd_3.clone(),
-            send_hex: self.ui.send_hex,
-            auto_scroll: self.ui.auto_scroll,
-            send_with_newline: self.ui.send_with_newline,
-            newline_type: self.ui.newline_type.clone(),
-            repeat_send: self.ui.repeat_send,
-            repeat_interval_ms: self.ui.repeat_interval_ms,
-            can_id_text: self.ui.can_id_text.clone(),
-            can_data_text: self.ui.can_data_text.clone(),
-            can_extended: self.ui.can_extended,
-            can_fd: self.ui.can_fd,
-            can_bitrate_idx: self.ui.can_bitrate_idx,
-            can_data_bitrate_idx: self.ui.can_data_bitrate_idx,
-            can_sample_point_idx: self.ui.can_sample_point_idx,
-            can_data_sample_point_idx: self.ui.can_data_sample_point_idx,
-            can_sjw_idx: self.ui.can_sjw_idx,
-            can_data_sjw_idx: self.ui.can_data_sjw_idx,
-            usb_protocol_idx: self.ui.usb_protocol_idx,
-            usb_speed_idx: self.ui.usb_speed_idx,
-            usb_vid_text: self.ui.usb_vid_text.clone(),
-            usb_pid_text: self.ui.usb_pid_text.clone(),
-            packet_template_idx: self.ui.packet_template_idx,
-            parser_enabled: self.ui.parser_enabled,
-            parser_template_idx: self.ui.parser_template_idx,
-            packet_builder_tab: self.ui.packet_builder_tab,
-            analysis_protocol_idx: self.ui.analysis_protocol_idx,
-            analysis_filter_tx: self.ui.analysis_filter_tx,
-            analysis_filter_rx: self.ui.analysis_filter_rx,
-            analysis_filter_info: self.ui.analysis_filter_info,
-            llm_temperature_text: self.ui.llm_temperature_text.clone(),
-            ui_scale_percent: self
-                .ui
-                .ui_scale_percent
-                .clamp(MIN_UI_SCALE_PERCENT, MAX_UI_SCALE_PERCENT),
-            prefs_autosave_interval_sec: self.ui.prefs_autosave_interval_sec,
-            update_channel: self.ui.update_channel.clone(),
-            update_manifest_url: self.ui.update_manifest_url.clone(),
-            update_check_timeout_ms: self.ui.update_check_timeout_ms,
+            ui,
         }
     }
 
@@ -908,71 +860,19 @@ impl AppState {
         self.dark_mode = prefs.dark_mode;
         self.high_contrast = prefs.high_contrast;
         self.rebuild_theme();
-        self.ui.sidebar_expanded = prefs.sidebar_expanded;
-        self.ui.motion_level_idx = prefs.motion_level_idx.min(3);
+        // Only persisted fields are copied; transient UI state (input buffers,
+        // LLM key/runtime, parser scratch, ...) stays as it is.
+        self.ui.apply_persisted(&prefs.ui);
         self.active_tab = *ActiveTab::all()
             .get(prefs.active_tab_idx)
             .unwrap_or(&ActiveTab::Dashboard);
         self.control.presets = prefs.presets;
-        self.ui.parser_auto_parse = prefs.parser_auto_parse;
-        self.ui.display_mode = prefs.display_mode;
-        self.ui.llm_api_url = prefs.llm_api_url;
-        self.ui.llm_model_name = prefs.llm_model_name;
-
         self.conn.active_conn = prefs.active_conn;
         self.ui.conn_type_idx = ConnectionType::all()
             .iter()
             .position(|c| *c == self.conn.active_conn)
             .unwrap_or(0);
         self.conn.serial.config = prefs.serial_config;
-        self.ui.tcp_host = prefs.tcp_host;
-        self.ui.tcp_port_text = prefs.tcp_port_text;
-        self.ui.tcp_is_server = prefs.tcp_is_server;
-        self.ui.udp_local_port_text = prefs.udp_local_port_text;
-        self.ui.udp_remote_host = prefs.udp_remote_host;
-        self.ui.udp_remote_port_text = prefs.udp_remote_port_text;
-        self.ui.auto_newline = prefs.auto_newline;
-        self.ui.auto_reconnect_enabled = prefs.auto_reconnect_enabled;
-        self.ui.auto_reconnect_interval_ms = prefs.auto_reconnect_interval_ms.clamp(500, 30000);
-        self.ui.quick_cmd_1 = prefs.quick_cmd_1;
-        self.ui.quick_cmd_2 = prefs.quick_cmd_2;
-        self.ui.quick_cmd_3 = prefs.quick_cmd_3;
-        self.ui.send_hex = prefs.send_hex;
-        self.ui.auto_scroll = prefs.auto_scroll;
-        self.ui.send_with_newline = prefs.send_with_newline;
-        self.ui.newline_type = prefs.newline_type;
-        self.ui.repeat_send = prefs.repeat_send;
-        self.ui.repeat_interval_ms = prefs.repeat_interval_ms.clamp(50, 60_000);
-        self.ui.can_id_text = prefs.can_id_text;
-        self.ui.can_data_text = prefs.can_data_text;
-        self.ui.can_extended = prefs.can_extended;
-        self.ui.can_fd = prefs.can_fd;
-        self.ui.can_bitrate_idx = prefs.can_bitrate_idx.min(8);
-        self.ui.can_data_bitrate_idx = prefs.can_data_bitrate_idx.min(7);
-        self.ui.can_sample_point_idx = prefs.can_sample_point_idx.min(5);
-        self.ui.can_data_sample_point_idx = prefs.can_data_sample_point_idx.min(5);
-        self.ui.can_sjw_idx = prefs.can_sjw_idx.min(3);
-        self.ui.can_data_sjw_idx = prefs.can_data_sjw_idx.min(3);
-        self.ui.usb_protocol_idx = prefs.usb_protocol_idx.min(11);
-        self.ui.usb_speed_idx = prefs.usb_speed_idx.min(4);
-        self.ui.usb_vid_text = prefs.usb_vid_text;
-        self.ui.usb_pid_text = prefs.usb_pid_text;
-        self.ui.packet_template_idx = prefs.packet_template_idx;
-        self.ui.parser_enabled = prefs.parser_enabled;
-        self.ui.parser_template_idx = prefs.parser_template_idx;
-        self.ui.packet_builder_tab = prefs.packet_builder_tab.min(1);
-        self.ui.analysis_protocol_idx = prefs.analysis_protocol_idx.min(7);
-        self.ui.analysis_filter_tx = prefs.analysis_filter_tx;
-        self.ui.analysis_filter_rx = prefs.analysis_filter_rx;
-        self.ui.analysis_filter_info = prefs.analysis_filter_info;
-        self.ui.llm_temperature_text = prefs.llm_temperature_text;
-        self.ui.ui_scale_percent = prefs
-            .ui_scale_percent
-            .clamp(MIN_UI_SCALE_PERCENT, MAX_UI_SCALE_PERCENT);
-        self.ui.prefs_autosave_interval_sec = prefs.prefs_autosave_interval_sec.clamp(1, 300);
-        self.ui.update_channel = prefs.update_channel;
-        self.ui.update_manifest_url = prefs.update_manifest_url;
-        self.ui.update_check_timeout_ms = prefs.update_check_timeout_ms.clamp(500, 10_000);
     }
 
     /// Rebuild `theme` from current `dark_mode` and `high_contrast` settings.
@@ -2482,19 +2382,19 @@ mod tests {
         let prefs = UserPreferences::default();
         let ui = UiState::default();
 
-        assert_eq!(prefs.can_id_text, ui.can_id_text);
-        assert_eq!(prefs.can_data_text, ui.can_data_text);
-        assert_eq!(prefs.can_bitrate_idx, ui.can_bitrate_idx);
-        assert_eq!(prefs.can_sample_point_idx, ui.can_sample_point_idx);
+        assert_eq!(prefs.ui.can_id_text, ui.can_id_text);
+        assert_eq!(prefs.ui.can_data_text, ui.can_data_text);
+        assert_eq!(prefs.ui.can_bitrate_idx, ui.can_bitrate_idx);
+        assert_eq!(prefs.ui.can_sample_point_idx, ui.can_sample_point_idx);
         assert_eq!(
-            prefs.can_data_sample_point_idx,
+            prefs.ui.can_data_sample_point_idx,
             ui.can_data_sample_point_idx
         );
-        assert_eq!(prefs.usb_speed_idx, ui.usb_speed_idx);
-        assert_eq!(prefs.usb_vid_text, ui.usb_vid_text);
-        assert_eq!(prefs.usb_pid_text, ui.usb_pid_text);
-        assert_eq!(prefs.llm_temperature_text, ui.llm_temperature_text);
-        assert_eq!(prefs.ui_scale_percent, ui.ui_scale_percent);
+        assert_eq!(prefs.ui.usb_speed_idx, ui.usb_speed_idx);
+        assert_eq!(prefs.ui.usb_vid_text, ui.usb_vid_text);
+        assert_eq!(prefs.ui.usb_pid_text, ui.usb_pid_text);
+        assert_eq!(prefs.ui.llm_temperature_text, ui.llm_temperature_text);
+        assert_eq!(prefs.ui.ui_scale_percent, ui.ui_scale_percent);
     }
 
     #[test]
@@ -2509,6 +2409,119 @@ mod tests {
         s2.load_user_preferences_from_path(&path);
 
         assert_eq!(s2.ui.ui_scale_percent, MAX_UI_SCALE_PERCENT);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_apply_preferences_preserves_transient_ui_state() {
+        let mut s = AppState::new();
+        s.ui.llm_api_key = "env-loaded-key".into();
+        s.ui.kp_text = "9.999".into();
+        s.ui.send_text = "draft".into();
+        s.ui.parser_last_auto_input = "deadbeef".into();
+        s.ui.parser_last_auto_template_idx = 4;
+        s.ui.nn_train_frame_counter = 77;
+        s.ui.viz_add_channel_name = "temperature".into();
+        s.ui.llm_last_response = "old response".into();
+        s.ui.modbus_slave_id_text = "12".into();
+
+        let mut prefs = UserPreferences::default();
+        prefs.ui.tcp_host = "10.9.8.7".into();
+        prefs.ui.ui_scale_percent = 250;
+        prefs.ui.motion_level_idx = 99;
+
+        s.apply_user_preferences(prefs);
+
+        assert_eq!(s.ui.tcp_host, "10.9.8.7");
+        assert_eq!(s.ui.ui_scale_percent, 250);
+        assert_eq!(s.ui.motion_level_idx, 3);
+        assert_eq!(s.ui.llm_api_key, "env-loaded-key");
+        assert_eq!(s.ui.kp_text, "9.999");
+        assert_eq!(s.ui.send_text, "draft");
+        assert_eq!(s.ui.parser_last_auto_input, "deadbeef");
+        assert_eq!(s.ui.parser_last_auto_template_idx, 4);
+        assert_eq!(s.ui.nn_train_frame_counter, 77);
+        assert_eq!(s.ui.viz_add_channel_name, "temperature");
+        assert_eq!(s.ui.llm_last_response, "old response");
+        assert_eq!(s.ui.modbus_slave_id_text, "12");
+    }
+
+    #[test]
+    fn test_apply_preferences_clamps_persisted_values() {
+        let mut s = AppState::new();
+        let mut prefs = UserPreferences::default();
+        prefs.ui.ui_scale_percent = 999;
+        prefs.ui.auto_reconnect_interval_ms = 1;
+        prefs.ui.repeat_interval_ms = 999_999;
+        prefs.ui.prefs_autosave_interval_sec = 0;
+        prefs.ui.update_check_timeout_ms = 1;
+
+        s.apply_user_preferences(prefs);
+
+        assert_eq!(s.ui.ui_scale_percent, MAX_UI_SCALE_PERCENT);
+        assert_eq!(s.ui.auto_reconnect_interval_ms, 500);
+        assert_eq!(s.ui.repeat_interval_ms, 60_000);
+        assert_eq!(s.ui.prefs_autosave_interval_sec, 1);
+        assert_eq!(s.ui.update_check_timeout_ms, 500);
+    }
+
+    #[test]
+    fn test_legacy_flat_preferences_file_loads_and_keeps_transient_ui() {
+        let path = unique_temp_file("prefs_legacy_flat.json");
+        let legacy = r#"{
+            "schema_version": 2,
+            "language": "English",
+            "dark_mode": false,
+            "high_contrast": true,
+            "sidebar_expanded": false,
+            "motion_level_idx": 3,
+            "active_tab_idx": 0,
+            "display_mode": "Ascii",
+            "tcp_host": "10.0.0.9",
+            "ui_scale_percent": 250
+        }"#;
+        fs::write(&path, legacy).unwrap();
+
+        let mut s = AppState::new();
+        s.ui.llm_api_key = "env-key".into();
+        s.ui.kp_text = "8.000".into();
+        s.ui.send_text = "unsent".into();
+        s.load_user_preferences_from_path(&path);
+
+        assert_eq!(s.language, crate::i18n::Language::English);
+        assert!(!s.dark_mode);
+        assert!(s.high_contrast);
+        assert!(!s.ui.sidebar_expanded);
+        assert_eq!(s.ui.motion_level_idx, 3);
+        assert_eq!(s.ui.display_mode, DisplayMode::Ascii);
+        assert_eq!(s.ui.tcp_host, "10.0.0.9");
+        assert_eq!(s.ui.ui_scale_percent, 250);
+        assert_eq!(s.ui.llm_api_key, "env-key");
+        assert_eq!(s.ui.kp_text, "8.000");
+        assert_eq!(s.ui.send_text, "unsent");
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_saved_preferences_file_never_contains_llm_key_or_transient_state() {
+        let path = unique_temp_file("prefs_no_secret.json");
+        let mut s = AppState::new();
+        s.ui.llm_api_key = "sk-top-secret".into();
+        s.ui.send_text = "draft payload".into();
+        s.ui.kp_text = "4.2".into();
+
+        s.save_user_preferences_to_path(&path);
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("llm_api_key"));
+        assert!(!text.contains("sk-top-secret"));
+        assert!(!text.contains("send_text"));
+        assert!(!text.contains("draft payload"));
+        assert!(!text.contains("kp_text"));
+        assert!(text.contains("\"tcp_host\""));
+        assert!(text.contains("\"ui_scale_percent\""));
 
         let _ = fs::remove_file(path);
     }

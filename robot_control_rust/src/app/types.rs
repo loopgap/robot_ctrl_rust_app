@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::DisplayMode;
+use super::UiState;
 use crate::i18n::Language;
 use crate::models::{ConnectionType, Preset, SerialConfig};
 
@@ -148,65 +148,15 @@ pub struct UserPreferences {
     pub schema_version: u32,
     pub language: Language,
     pub dark_mode: bool,
-    #[serde(default)]
     pub high_contrast: bool,
-    pub sidebar_expanded: bool,
-    pub motion_level_idx: usize,
     pub active_tab_idx: usize,
-    #[serde(default)]
     pub presets: Vec<Preset>,
-    pub parser_auto_parse: bool,
-    pub display_mode: DisplayMode,
-    pub llm_api_url: String,
-    pub llm_model_name: String,
     pub active_conn: ConnectionType,
     pub serial_config: SerialConfig,
-    pub tcp_host: String,
-    pub tcp_port_text: String,
-    pub tcp_is_server: bool,
-    pub udp_local_port_text: String,
-    pub udp_remote_host: String,
-    pub udp_remote_port_text: String,
-    pub auto_newline: bool,
-    pub auto_reconnect_enabled: bool,
-    pub auto_reconnect_interval_ms: u32,
-    pub quick_cmd_1: String,
-    pub quick_cmd_2: String,
-    pub quick_cmd_3: String,
-    pub send_hex: bool,
-    pub auto_scroll: bool,
-    pub send_with_newline: bool,
-    pub newline_type: String,
-    pub repeat_send: bool,
-    pub repeat_interval_ms: u32,
-    pub can_id_text: String,
-    pub can_data_text: String,
-    pub can_extended: bool,
-    pub can_fd: bool,
-    pub can_bitrate_idx: usize,
-    pub can_data_bitrate_idx: usize,
-    pub can_sample_point_idx: usize,
-    pub can_data_sample_point_idx: usize,
-    pub can_sjw_idx: usize,
-    pub can_data_sjw_idx: usize,
-    pub usb_protocol_idx: usize,
-    pub usb_speed_idx: usize,
-    pub usb_vid_text: String,
-    pub usb_pid_text: String,
-    pub packet_template_idx: usize,
-    pub parser_enabled: bool,
-    pub parser_template_idx: usize,
-    pub packet_builder_tab: usize,
-    pub analysis_protocol_idx: usize,
-    pub analysis_filter_tx: bool,
-    pub analysis_filter_rx: bool,
-    pub analysis_filter_info: bool,
-    pub llm_temperature_text: String,
-    pub ui_scale_percent: u32,
-    pub prefs_autosave_interval_sec: u32,
-    pub update_channel: String,
-    pub update_manifest_url: String,
-    pub update_check_timeout_ms: u32,
+    /// Persisted UI fields; flattened so the on-disk JSON keeps the original
+    /// flat key names. Transient `UiState` fields are skipped by serde.
+    #[serde(flatten)]
+    pub ui: UiState,
 }
 
 impl Default for UserPreferences {
@@ -216,62 +166,11 @@ impl Default for UserPreferences {
             language: Language::Chinese,
             dark_mode: true,
             high_contrast: false,
-            sidebar_expanded: true,
-            motion_level_idx: 2,
             active_tab_idx: 0,
             presets: Preset::defaults(),
-            parser_auto_parse: true,
-            display_mode: DisplayMode::Hex,
-            llm_api_url: "https://api.openai.com/v1/chat/completions".into(),
-            llm_model_name: "gpt-4o-mini".into(),
             active_conn: ConnectionType::Serial,
             serial_config: SerialConfig::default(),
-            tcp_host: "127.0.0.1".into(),
-            tcp_port_text: "8080".into(),
-            tcp_is_server: false,
-            udp_local_port_text: "9000".into(),
-            udp_remote_host: "127.0.0.1".into(),
-            udp_remote_port_text: "9001".into(),
-            auto_newline: false,
-            auto_reconnect_enabled: false,
-            auto_reconnect_interval_ms: 2000,
-            quick_cmd_1: "status".into(),
-            quick_cmd_2: "help".into(),
-            quick_cmd_3: "reboot".into(),
-            send_hex: false,
-            auto_scroll: true,
-            send_with_newline: true,
-            newline_type: "\\r\\n".into(),
-            repeat_send: false,
-            repeat_interval_ms: 1000,
-            can_id_text: "0x100".into(),
-            can_data_text: "00 01 02 03 04 05 06 07".into(),
-            can_extended: false,
-            can_fd: false,
-            can_bitrate_idx: 6,
-            can_data_bitrate_idx: 2,
-            can_sample_point_idx: 4,
-            can_data_sample_point_idx: 0,
-            can_sjw_idx: 0,
-            can_data_sjw_idx: 0,
-            usb_protocol_idx: 0,
-            usb_speed_idx: 1,
-            usb_vid_text: "0483".into(),
-            usb_pid_text: "5740".into(),
-            packet_template_idx: 0,
-            parser_enabled: false,
-            parser_template_idx: 0,
-            packet_builder_tab: 0,
-            analysis_protocol_idx: 0,
-            analysis_filter_tx: true,
-            analysis_filter_rx: true,
-            analysis_filter_info: false,
-            llm_temperature_text: "0.3".into(),
-            ui_scale_percent: 150,
-            prefs_autosave_interval_sec: 3,
-            update_channel: "stable-0.1".into(),
-            update_manifest_url: String::new(),
-            update_check_timeout_ms: 1500,
+            ui: UiState::default(),
         }
     }
 }
@@ -349,5 +248,180 @@ mod tests {
         let restored: UserPreferences = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.schema_version, p.schema_version);
         assert_eq!(restored.dark_mode, p.dark_mode);
+    }
+
+    #[test]
+    fn legacy_flat_json_loads_into_ui_state() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "language": "English",
+            "dark_mode": false,
+            "high_contrast": true,
+            "sidebar_expanded": false,
+            "motion_level_idx": 3,
+            "active_tab_idx": 2,
+            "tcp_host": "10.0.0.9",
+            "tcp_port_text": "1234",
+            "display_mode": "Ascii",
+            "ui_scale_percent": 250,
+            "quick_cmd_1": "ping",
+            "parser_auto_parse": false,
+            "llm_api_key": "must-not-load"
+        }"#;
+        let prefs: UserPreferences = serde_json::from_str(legacy).unwrap();
+        assert_eq!(prefs.schema_version, 1);
+        assert_eq!(prefs.language, Language::English);
+        assert!(!prefs.dark_mode);
+        assert!(prefs.high_contrast);
+        assert_eq!(prefs.active_tab_idx, 2);
+        assert!(!prefs.ui.sidebar_expanded);
+        assert_eq!(prefs.ui.motion_level_idx, 3);
+        assert_eq!(prefs.ui.tcp_host, "10.0.0.9");
+        assert_eq!(prefs.ui.tcp_port_text, "1234");
+        assert_eq!(prefs.ui.display_mode, crate::app::DisplayMode::Ascii);
+        assert_eq!(prefs.ui.ui_scale_percent, 250);
+        assert_eq!(prefs.ui.quick_cmd_1, "ping");
+        assert!(!prefs.ui.parser_auto_parse);
+        // Skipped fields keep their defaults even if stale JSON contains them.
+        assert!(prefs.ui.llm_api_key.is_empty());
+        assert_eq!(prefs.ui.kp_text, "1.000");
+    }
+
+    #[test]
+    fn flat_json_loads_directly_into_ui_state() {
+        let ui: UiState = serde_json::from_str(
+            r#"{
+                "tcp_host": "10.0.0.5",
+                "ui_scale_percent": 250,
+                "display_mode": "Ascii",
+                "auto_scroll": false,
+                "llm_api_key": "stale"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(ui.tcp_host, "10.0.0.5");
+        assert_eq!(ui.ui_scale_percent, 250);
+        assert_eq!(ui.display_mode, crate::app::DisplayMode::Ascii);
+        assert!(!ui.auto_scroll);
+        assert_eq!(ui.motion_level_idx, 2);
+        assert!(ui.llm_api_key.is_empty());
+        assert_eq!(ui.kp_text, "1.000");
+    }
+
+    #[test]
+    fn serialized_preferences_keep_flat_keys_and_skip_transient_fields() {
+        let mut prefs = UserPreferences::default();
+        prefs.ui.llm_api_key = "sk-secret".into();
+        prefs.ui.kp_text = "9.999".into();
+        prefs.ui.send_text = "secret payload".into();
+        prefs.ui.parser_hex_input = "DE AD".into();
+        prefs.ui.parser_last_auto_input = "deadbeef".into();
+        prefs.ui.parser_last_auto_template_idx = 3;
+        prefs.ui.nn_train_frame_counter = 42;
+        prefs.ui.viz_add_channel_name = "temperature".into();
+        prefs.ui.llm_last_response = "response body".into();
+        prefs.ui.llm_loading = true;
+        prefs.ui.modbus_slave_id_text = "9".into();
+
+        let value = serde_json::to_value(&prefs).unwrap();
+        let map = value.as_object().unwrap();
+        let expected: std::collections::BTreeSet<&str> = [
+            "schema_version",
+            "language",
+            "dark_mode",
+            "high_contrast",
+            "active_tab_idx",
+            "presets",
+            "active_conn",
+            "serial_config",
+            "sidebar_expanded",
+            "motion_level_idx",
+            "auto_newline",
+            "auto_reconnect_enabled",
+            "auto_reconnect_interval_ms",
+            "quick_cmd_1",
+            "quick_cmd_2",
+            "quick_cmd_3",
+            "send_hex",
+            "auto_scroll",
+            "send_with_newline",
+            "newline_type",
+            "repeat_send",
+            "repeat_interval_ms",
+            "display_mode",
+            "parser_auto_parse",
+            "can_id_text",
+            "can_data_text",
+            "can_extended",
+            "can_fd",
+            "packet_template_idx",
+            "tcp_host",
+            "tcp_port_text",
+            "tcp_is_server",
+            "udp_local_port_text",
+            "udp_remote_host",
+            "udp_remote_port_text",
+            "can_bitrate_idx",
+            "can_data_bitrate_idx",
+            "can_sample_point_idx",
+            "can_data_sample_point_idx",
+            "can_sjw_idx",
+            "can_data_sjw_idx",
+            "usb_protocol_idx",
+            "usb_speed_idx",
+            "usb_vid_text",
+            "usb_pid_text",
+            "parser_enabled",
+            "parser_template_idx",
+            "packet_builder_tab",
+            "analysis_protocol_idx",
+            "analysis_filter_tx",
+            "analysis_filter_rx",
+            "analysis_filter_info",
+            "llm_api_url",
+            "llm_model_name",
+            "llm_temperature_text",
+            "ui_scale_percent",
+            "prefs_autosave_interval_sec",
+            "update_channel",
+            "update_manifest_url",
+            "update_check_timeout_ms",
+        ]
+        .into_iter()
+        .collect();
+        let actual: std::collections::BTreeSet<&str> = map.keys().map(String::as_str).collect();
+        assert_eq!(actual, expected);
+
+        let text = serde_json::to_string(&prefs).unwrap();
+        for forbidden in [
+            "\"ui\"",
+            "llm_api_key",
+            "sk-secret",
+            "kp_text",
+            "send_text",
+            "secret payload",
+            "parser_hex_input",
+            "parser_last_auto_input",
+            "parser_last_auto_template_idx",
+            "nn_train_frame_counter",
+            "viz_add_channel_name",
+            "llm_last_response",
+            "llm_loading",
+            "modbus_slave_id_text",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "serialized preferences must not contain {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_scale_250_roundtrips_through_preferences_json() {
+        let mut prefs = UserPreferences::default();
+        prefs.ui.ui_scale_percent = 250;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: UserPreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.ui.ui_scale_percent, 250);
     }
 }
