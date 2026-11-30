@@ -12,13 +12,13 @@
 
 ## 🌟 最新核心特性 (Features)
 
-- **深度的双系统支持 (Win8+ & Ubuntu 20+)**：在主应用与工具套件中引入定制的 Wayland/X11 后端自动降级策略，并在文件 I/O 与串口枚举底层构建带回退重试的智能防呆机制，彻底消除死锁。
+- **双系统支持 (Windows 10+ & Ubuntu 20.04+)**：在主应用与工具套件中提供无阻塞通信与带回退重试的稳健文件 I/O 与串口枚举机制。
 - **无阻塞的并发通信基架 (Non-blocking I/O)**：通过 `ConnectionProvider` 统一收拢协议层，利用 `std::sync::mpsc` 与 `thread::spawn` 将计算与通信从 UI 渲染帧中完全剥离，界面响应刷新再创新高。
 - **智能 Git 工作流**：`rusktask smart-bump` 支持 SemVer 升号、annotated tag 和发布说明草稿生成。
 - **极致性能 UI**：使用纯原生的 `egui` (即时模式渲染硬件加速) 提供流畅的实时桌面体验，减少内存占用。
 - **统一桌面工具套件**：`rust_tools_suite` 聚合 11 款高频工具，提供双语界面、响应式布局、文件导入导出与闭环流程面板。
-- **跨平台融合体验 (C-FFI)**：控制引擎协议解析导出为 C 动态库 (`.dll`/`.so`)，可被 Python/C++ 直接调用。
-- **零拷贝协议解包 (Zero-copy Pipeline)**：基于 `nom` 的高效封包解析，结合 `crossbeam` 构建低开销通信骨干。
+- **纯 Rust 协议核心**：控制引擎的协议解析以纯 Rust 标准库实现，无外部 C 依赖，无需动态库或 FFI 桥接。
+- **高效协议解包**：基于纯 Rust 的分帧与缓冲实现，无第三方解析器或跨线程框架绑定。
 
 ## 子目录导航
 
@@ -87,7 +87,6 @@ cargo run --release -p rust_tools_suite
    - `robot_control_suite_*_windows_x64-setup.exe` (Windows 安装程序)
    - `robot_control_suite_*_windows_x64_portable.zip` (Windows 免安装便携包)
    - `robot_control_suite_*_amd64.deb` (Debian/Ubuntu 安装包)
-   - `robot_control_suite_*_macos_universal.tar.gz` (macOS 通用二进制归档包)
    - `checksums-sha256.txt` (全产物 SHA256 校验和清单)
 4. 下载并对比 SHA256，确保与 `checksums-sha256.txt` 一致。
 

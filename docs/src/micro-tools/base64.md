@@ -55,44 +55,9 @@ Base64: k Q (索引 18, 16)
 
 ## 使用方法
 
-### 交互模式
+工具通过 `rust_tools_suite` 的 GUI 界面使用：在工具列表中打开「Base64 工坊」，选择编码/解码模式与标准/URL Safe 字符集，粘贴输入或导入文件后执行，即可查看并复制结果。
 
-```powershell
-cargo run -- base64
-```
-
-### 命令行模式
-
-```powershell
-# 标准 Base64 编码
-cargo run --release -- base64 --encode "Hello World"
-
-# 标准 Base64 解码
-cargo run --release -- base64 --decode "SGVsbG8gV29ybGQ="
-
-# URL Safe Base64 编码
-cargo run --release -- base64 --encode "Hello/World+Test" --url-safe
-
-# URL Safe Base64 解码
-cargo run --release -- base64 --decode "SGVsbG8~V29ybGQ-Test" --url-safe
-
-# 从文件编码
-cargo run --release -- base64 --encode --file data.bin
-
-# 输出到文件
-cargo run --release -- base64 --encode --input "test" --output result.txt
-```
-
-### 参数选项
-
-| 参数 | 说明 |
-|------|------|
-| `--encode` | 编码模式 |
-| `--decode` | 解码模式 |
-| `--input <text>` | 输入字符串 |
-| `--file <path>` | 从文件读取 |
-| `--output <path>` | 输出到文件 |
-| `--url-safe` | 使用 URL Safe 字符集 |
+> 注：`rust_tools_suite` 不提供按工具名调用的命令行子命令。CLI 仅保留 `EnterBootloader`、`Connect`、`Doctor` 三个运维子命令（用于 AT32 Bootloader 认证、串口连接与自检）。
 
 ## 标准 vs URL Safe
 
@@ -142,26 +107,15 @@ URL Safe Base64 直接使用 `-` 和 `_`，无需额外编码。
 
 ### 场景 1: API Token 处理
 
-```powershell
-# 编码用户信息
-cargo run --release -- base64 --encode '{"user":"admin","exp":1705312345}'
-# 输出: eyJ1c2VyIjoiYWRtaW4iLCJleHAiOjE3MDUzMTIzNDV9
-```
+编码用户信息 `{"user":"admin","exp":1705312345}`，结果为 `eyJ1c2VyIjoiYWRtaW4iLCJleHAiOjE3MDUzMTIzNDV9`。
 
 ### 场景 2: 数据 URL
 
-```powershell
-# 图片 Base64
-data:image/png;base64,iVBORw0KGgoAAAANS...
-```
+图片 Base64 数据形如 `data:image/png;base64,iVBORw0KGgoAAAANS...`。
 
 ### 场景 3: URL 参数
 
-```powershell
-# JWT 载荷
-cargo run --release -- base64 --encode '{"alg":"HS256","typ":"JWT"}' --url-safe
-# 输出: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
-```
+对 JWT 头部载荷 `{"alg":"HS256","typ":"JWT"}` 使用 URL Safe 编码，结果为 `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9`。
 
 ## 常见错误
 

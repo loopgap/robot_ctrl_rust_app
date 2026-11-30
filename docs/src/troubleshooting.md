@@ -87,20 +87,20 @@ telnet 192.168.1.100 8080
 netsh advfirewall firewall show rule name=all
 ```
 
-### Q6: CAN 总线通信异常
+### Q6: CAN 模拟数据异常
 
-**症状**: CAN 报文发送/接收失败
+**症状**: CAN 模拟帧发送/接收或记录结果不符合预期
+
+**说明**: 本应用的 CAN / CAN FD 为**软件模拟器与帧记录器**，不连接真实 CAN 硬件，因此不存在波特率、终端电阻、CAN_H/CAN_L 线序等硬件问题。
 
 **排查步骤**:
-1. 确认 CAN 波特率匹配（常用: 125k, 250k, 500k, 1M）
-2. 检查终端电阻是否正确配置（120Ω）
-3. 确认 CAN_H 和 CAN_L 线序正确
-4. 检查总线负载是否过高
+1. 确认模拟帧的 CAN ID、DLC 与数据配置正确
+2. 检查帧记录器过滤条件是否过严导致数据被过滤
+3. 确认帧历史缓冲未达到上限（超限会丢弃并告警）
 
 **解决方案**:
-- 使用 CAN 分析仪检测总线电平
-- 确保总线两端添加终端电阻
-- 降低总线负载或增加 CAN 网关
+- 调整模拟帧参数后重新发送
+- 放宽过滤条件或清空记录后重试
 
 ## 代码质量问题
 
@@ -150,22 +150,25 @@ go run . review --quick --fix
 
 ## 应用功能问题
 
-### Q10: MCP Server 无法启动
+### Q10: MCP Server 无法使用
 
-**症状**: 启用 MCP Server 后无响应
+**症状**: 外部 AI 工具无法通过 MCP 连接主应用
+
+**说明**: MCP 并非网络服务，而是独立的 `robot_control_mcp --stdio` 二进制，通过标准输入/输出（stdio）提供 JSON-RPC。GUI 不启动 MCP，也不再提供端口/Token 输入框。
 
 **排查步骤**:
-1. 确认端口未被占用（默认: 8080）
-2. 检查防火墙允许该端口
-3. 确认 JSON-RPC 请求格式正确
+1. 确认已构建 `robot_control_mcp` 二进制
+2. 确认 MCP 客户端以 `--stdio` 方式启动该二进制
+3. 确认客户端与二进制之间的 stdio JSON-RPC 帧格式正确
 
 **解决方案**:
 ```powershell
-# 检查端口占用
-netstat -ano | findstr 8080
+# 构建并检查 MCP 二进制
+cargo build -p robot_control_rust --bin robot_control_mcp
+.\target\debug\robot_control_mcp.exe --version
 
-# 查看 MCP 服务日志
-RUST_LOG=debug cargo run
+# 以 stdio 模式启动（由 MCP 客户端调用）
+.\target\debug\robot_control_mcp.exe --stdio
 ```
 
 ### Q11: LLM API 调用失败

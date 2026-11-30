@@ -67,37 +67,9 @@ SHA256: 0x7F83B1657FF1FC538F836...
 
 ## 使用方法
 
-### 交互模式
+工具通过 `rust_tools_suite` 的 GUI 界面使用：在工具列表中打开「校验和工坊」，选择算法（CRC32 / FNV1a-64 / SHA256），输入普通文本或 HEX 数据（可直接粘贴或导入文件），即可查看并复制结果。
 
-```powershell
-cargo run -- checksum
-```
-
-1. 选择算法 (1: CRC32, 2: FNV1a-64, 3: SHA256)
-2. 输入数据 (支持 HEX 字符串或普通文本)
-3. 查看结果
-
-### 命令行模式
-
-```powershell
-# 使用 STDIN
-echo "Hello World" | cargo run --release -- checksum
-
-# 指定算法和输入
-cargo run --release -- checksum --algorithm crc32 --input "Hello World"
-
-# HEX 输入
-cargo run --release -- checksum --algorithm sha256 --hex "48656C6C6F20576F726C64"
-```
-
-### 参数选项
-
-| 参数 | 说明 | 可选值 |
-|------|------|--------|
-| `--algorithm` | 选择算法 | crc32, fnv1a64, sha256 |
-| `--input` | 输入数据 | 字符串 |
-| `--hex` | HEX 格式输入 | HEX 字符串 |
-| `--file` | 从文件读取 | 文件路径 |
+> 注：`rust_tools_suite` 不提供按工具名调用的命令行子命令。CLI 仅保留 `EnterBootloader`、`Connect`、`Doctor` 三个运维子命令。
 
 ## 输出格式
 

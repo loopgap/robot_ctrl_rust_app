@@ -205,31 +205,14 @@ Port: 5000
 
 ### 支持的协议类
 
-| 类 | 说明 |
+| 类 | 状态 |
 |----|------|
-| CDC ACM | 虚拟串口 |
-| HID | 人机接口设备 |
-| Mass Storage | 大容量存储 (MSC/BOT) |
-| Audio | 音频设备 |
-| Video | 视频设备 |
-| Vendor | 厂商自定义 |
+| CDC ACM | 已实现：通过串口别名接入虚拟串口 |
+| HID / MSC / Audio / Video / Vendor | 未实现，仅保留协议枚举用于显示 |
 
 ### 配置参数
 
-| 参数 | 说明 |
-|------|------|
-| VID | 供应商 ID |
-| PID | 产品 ID |
-| 端点配置 | IN/OUT 端点设置 |
-
-### USB 速度
-
-| 速度 | 最大速率 |
-|------|----------|
-| Low Speed | 1.5 Mbps |
-| Full Speed | 12 Mbps |
-| High Speed | 480 Mbps |
-| Super Speed | 5 Gbps |
+USB 页面只选择 CDC ACM 对应的串口设备，复用 Serial 的波特率、校验与流控配置；不提供 VID/PID 或端点配置。
 
 ## 连接状态
 

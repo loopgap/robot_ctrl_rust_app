@@ -245,7 +245,7 @@ cargo clippy --all-targets
 ## 11. 闭环测试结果（当前基线）
 
 > 详细测试数据请参阅各版本 `release_notes/RELEASE_NOTES_vX.Y.Z.md`，测试总量随版本增长。
-> 当前稳定版 v0.2.2：1289 tests passed，0 failed，0 clippy warnings。
+> 当前版本 v0.2.3：2243 tests passed，0 failed，0 clippy warnings。
 
 ### 11.1 质量门禁
 

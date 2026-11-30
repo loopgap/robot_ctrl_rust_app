@@ -13,11 +13,7 @@
 
 ## 使用方法
 
-### 交互模式
-
-```powershell
-cargo run -- log
-```
+工具通过 `rust_tools_suite` 的 GUI 界面使用：在工具列表中打开「日志巡检」，粘贴或导入日志文本并配置过滤规则。
 
 ### 输入日志
 
@@ -58,31 +54,17 @@ cargo run -- log
 \[.*?\]\s*(.*?)\s*at\s+.*?
 ```
 
-### 命令行模式
-
-```powershell
-# 包含筛选
-cargo run --release -- log --include "ERROR|WARN"
-
-# 排除筛选
-cargo run --release -- log --exclude "DEBUG|TRACE"
-
-# 统计模式
-cargo run --release -- log --count --include "ERROR"
-
-# 从文件读取
-cargo run --release -- log --file app.log --include "ERROR"
-```
-
 ### 参数选项
 
 | 参数 | 说明 |
 |------|------|
-| `--include <regex>` | 包含匹配的行 |
-| `--exclude <regex>` | 排除匹配的行 |
-| `--count` | 显示命中统计 |
-| `--file <path>` | 从文件读取日志 |
-| `--ignore-case` | 忽略大小写 |
+| 包含规则 | 显示匹配正则的行 |
+| 排除规则 | 隐藏匹配正则的行 |
+| 命中统计 | 统计匹配次数和位置 |
+| 忽略大小写 | 匹配时忽略大小写 |
+| 文件导入 | 从本地日志文件读取 |
+
+> 注：`rust_tools_suite` 不提供按工具名调用的命令行子命令。CLI 仅保留 `EnterBootloader`、`Connect`、`Doctor` 三个运维子命令。
 
 ## 输出示例
 
@@ -122,36 +104,15 @@ cargo run --release -- log --file app.log --include "ERROR"
 
 ### 场景 1: 错误追踪
 
-```powershell
-# 查看所有错误
-cargo run -- log --include "ERROR"
-
-# 查看错误和警告
-cargo run -- log --include "ERROR|WARN"
-
-# 查看特定模块错误
-cargo run -- log --include "ERROR.*database|ERROR.*auth"
-```
+在包含规则中使用 `ERROR` 查看所有错误，使用 `ERROR|WARN` 同时查看错误和警告，使用 `ERROR.*database|ERROR.*auth` 定位特定模块错误。
 
 ### 场景 2: 性能分析
 
-```powershell
-# 查看慢查询
-cargo run -- log --include "Slow query|timeout"
-
-# 查看请求延迟
-cargo run -- log --include "latency.*\d{3,}ms"
-```
+使用 `Slow query|timeout` 查看慢查询，使用 `latency.*\d{3,}ms` 查看请求延迟。
 
 ### 场景 3: 安全审计
 
-```powershell
-# 查看登录失败
-cargo run -- log --include "Login failed|Authentication error"
-
-# 查看异常访问
-cargo run -- log --include "403|404|500"
-```
+使用 `Login failed|Authentication error` 查看登录失败，使用 `403|404|500` 查看异常访问。
 
 ## 状态流转
 

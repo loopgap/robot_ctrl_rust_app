@@ -2,10 +2,12 @@
 
 `rust_tools_suite` 是当前工作区唯一保留的聚合式桌面工具目录，统一提供 11 款高频工具、响应式布局、文件导入导出、双语与闭环流程面板。
 
+> 默认特性为 `gui + jwt`（11 款工具，含 JWT 解析工坊）；使用 `--no-default-features --features gui` 关闭 `jwt` 后为 10 款（不含 JWT 解析工坊）。
+
 ## 当前能力
 
 - 11 款工具统一切换
-- 深度的双系统支持 (Win8+ & Ubuntu 20+)：原生 Windows 文件读写锁防呆机制，无阻塞重试，消除 UI 冻结
+- 双系统支持 (Windows 10+ & Ubuntu 20.04+)：原生 Windows 文件读写锁防呆机制，无阻塞重试，消除 UI 冻结
 - 顶部菜单：`File / Edit / View / Tools / Help / Language`
 - 宽屏侧栏 + 窄屏流程抽屉
 - 文件导入、另存为结果、剪贴板复制

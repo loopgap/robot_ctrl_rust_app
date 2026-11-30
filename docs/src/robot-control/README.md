@@ -6,10 +6,10 @@
 
 `robot_control_rust` 是工作区的核心应用，提供：
 
-- **多协议通信支持**: 覆盖工业现场常见的 Serial / TCP / UDP / CAN / USB / Modbus 等协议
-- **控制算法库**: 10+ 种控制算法，从经典 PID 到高级 MPC
+- **多协议通信支持**: 覆盖 Serial / TCP / UDP / Modbus，以及软件模拟的 CAN / CAN FD 与 CDC ACM 串口链路；不连接真实 CAN 硬件
+- **控制算法库**: 10 种控制算法，从经典 PID 到高级 MPC
 - **仿真实验室**: Rust-native 电机、控制器、传感器、热模型与参数扫描
-- **协议分析工具**: 深度帧解析、事务分析、KPI 仪表盘
+- **协议分析工具**: 通信日志/帧记录筛选（TX/RX/INFO）、关键词搜索与 CSV 导出
 - **智能调参**: 神经网络 + LLM API 双重辅助
 - **跨平台 GUI**: 基于 egui 的高性能原生界面
 
@@ -19,7 +19,7 @@
 robot_control_rust/
 ├── src/
 │   ├── main.rs              # 应用入口、主题配置、路由
-│   ├── app.rs               # 状态中心 (AppState / UiState)
+│   ├── app/                 # 状态中心 (AppState / UiState)
 │   ├── i18n.rs              # 国际化 (zh-CN / en-US)
 │   ├── simulation.rs        # Rust-native 仿真核心
 │   ├── models/              # 协议模型与算法实现
@@ -64,11 +64,11 @@ robot_control_rust/
 | Serial | RS232/RS485/RS422 | 高速串口，波特率最高 3Mbps |
 | TCP | Client/Server | 主动连接或被动监听 |
 | UDP | Unicast/Broadcast | 轻量级无连接 |
-| CAN | CAN 2.0 | 标准帧/扩展帧，11-bit/29-bit ID |
-| CAN FD | CAN FD | 更快速率，更大 payload (64B) |
-| USB | 12 类协议 | CDC/HID/MSC/Audio/Video 等 |
-| Modbus RTU | Master/Slave | RS485 接口 |
-| Modbus TCP | Master/Slave | Ethernet 接口 |
+| CAN | CAN 2.0 | 软件模拟器 / 帧记录器（无硬件后端），标准帧/扩展帧，11-bit/29-bit ID |
+| CAN FD | CAN FD | 软件模拟器 / 帧记录器（无硬件后端），更大 payload (64B) |
+| USB | CDC ACM | 仅通过串口别名接入 CDC ACM 虚拟串口，无其他 USB 类后端 |
+| Modbus RTU | Master（请求/轮询） | RS485 接口 |
+| Modbus TCP | Master（请求/轮询） | Ethernet 接口 |
 
 ### 控制算法
 
@@ -94,7 +94,7 @@ robot_control_rust/
 | [Dashboard](dashboard.md) | 系统状态总览、快捷操作入口 |
 | [Connections](connections.md) | 8 种连接类型的配置详解 |
 | [Serial Debug](serial_debug.md) | 串口数据收发与调试 |
-| [Protocol Analysis](protocol.md) | 帧解析、事务分析与 KPI |
+| [Protocol Analysis](protocol.md) | 日志/帧记录筛选、关键词搜索与 CSV 导出 |
 | [PID Control](pid_control.md) | 控制算法选择与参数配置 |
 
 ### 专业工具
@@ -112,8 +112,8 @@ robot_control_rust/
 
 | 页面 | 说明 |
 |------|------|
-| [MCP Server](mcp.md) | JSON-RPC 2.0 外部接口 |
-| [控制算法](algorithms.md) | 10+ 种算法原理与调参指南 |
+| [MCP Server](mcp.md) | 独立 `robot_control_mcp --stdio` 二进制（stdio JSON-RPC，非网络服务） |
+| [控制算法](algorithms.md) | 10 种算法原理与调参指南 |
 
 ## 快速开始
 
@@ -152,7 +152,7 @@ cargo test -- --nocapture
 
 ## 相关文档
 
-- [架构设计](../robot_control_rust/ARCHITECTURE_AND_USAGE.md) - 内部架构详解
+- [架构设计](../../../robot_control_rust/ARCHITECTURE_AND_USAGE.md) - 内部架构详解
 - [安装指南](../installation.md) - 环境安装
 - [配置参考](../configuration.md) - 应用配置
 - [贡献指南](../contributing.md) - 开发规范

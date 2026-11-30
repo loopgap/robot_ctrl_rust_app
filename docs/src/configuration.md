@@ -19,7 +19,6 @@
 - 主题
 - UI 缩放
 - 连接参数
-- MCP 配置
 - 更新检查参数
 
 ## `rust_tools_suite`

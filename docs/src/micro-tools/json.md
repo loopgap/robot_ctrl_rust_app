@@ -87,57 +87,15 @@
 
 ## 使用方法
 
-### 交互模式
+工具通过 `rust_tools_suite` 的 GUI 界面使用：在工具列表中打开「JSON 工坊」，选择校验 / 格式化 / 压缩操作，粘贴或导入 JSON 文本，即可查看结果并复制或另存。
 
-```powershell
-cargo run -- json
-```
-
-1. 选择操作 (1: 校验, 2: 格式化, 3: 压缩)
-2. 输入 JSON 数据
-3. 查看结果
-
-### 命令行模式
-
-```powershell
-# 校验
-cargo run --release -- json --validate
-
-# 格式化
-cargo run --release -- json --format
-
-# 压缩
-cargo run --release -- json --minify
-
-# 指定输入文件
-cargo run --release -- json --file input.json --format
-
-# 输出到文件
-cargo run --release -- json --file input.json --format --output output.json
-```
-
-### 参数选项
-
-| 参数 | 说明 |
-|------|------|
-| `--validate` | 仅校验 |
-| `--format` | 格式化输出 |
-| `--minify` | 压缩输出 |
-| `--file <path>` | 从文件读取 |
-| `--output <path>` | 输出到文件 |
-| `--indent <n>` | 自定义缩进 (默认 2) |
+> 注：`rust_tools_suite` 不提供按工具名调用的命令行子命令。CLI 仅保留 `EnterBootloader`、`Connect`、`Doctor` 三个运维子命令。
 
 ## 典型应用场景
 
 ### 场景 1: API 响应检查
 
-```powershell
-# 模拟 API 响应
-$response = '{"status":"ok","data":{"id":1,"name":"test"}}'
-
-# 格式化查看
-echo $response | cargo run --release -- json --format
-```
+将模拟 API 响应 `{"status":"ok","data":{"id":1,"name":"test"}}` 粘贴到输入框，执行格式化即可高亮层级查看。
 
 ### 场景 2: 配置文件验证
 
@@ -157,10 +115,7 @@ echo $response | cargo run --release -- json --format
 
 ### 场景 3: 数据对比
 
-```powershell
-# 对比两个 JSON 文件
-diff (json-tool --format file1.json) (json-tool --format file2.json)
-```
+分别格式化两个 JSON 文件后，对比其缩进一致的输出即可定位差异。
 
 ## 状态流转
 

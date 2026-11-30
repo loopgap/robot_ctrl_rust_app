@@ -49,51 +49,9 @@ xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx
 
 ## 使用方法
 
-### 交互模式
+工具通过 `rust_tools_suite` 的 GUI 界面使用：在工具列表中打开「UUID 批量生成」，选择 UUID 版本（v1 / v4）、生成数量与格式选项后生成，并可复制或导出结果。
 
-```powershell
-cargo run -- uuid
-```
-
-1. 选择 UUID 版本 (1: v1, 2: v4)
-2. 输入生成数量
-3. 选择格式选项
-4. 查看结果
-
-### 命令行模式
-
-```powershell
-# 生成默认 UUID (v4, 小写, 有连字符)
-cargo run --release -- uuid
-
-# 指定数量
-cargo run --release -- uuid --count 10
-
-# 无连字符
-cargo run --release -- uuid --no-dash
-
-# 大写
-cargo run --release -- uuid --uppercase
-
-# v1 版本
-cargo run --release -- uuid --version 1
-
-# 组合选项
-cargo run --release -- uuid --count 5 --uppercase --no-dash
-
-# 输出到文件
-cargo run --release -- uuid --count 100 --output uuids.txt
-```
-
-### 参数选项
-
-| 参数 | 说明 |
-|------|------|
-| `--count <n>` | 生成数量 (默认 1) |
-| `--version <v>` | UUID 版本 (1 或 4) |
-| `--uppercase` | 输出大写 |
-| `--no-dash` | 无连字符 |
-| `--output <path>` | 输出到文件 |
+> 注：`rust_tools_suite` 不提供按工具名调用的命令行子命令。CLI 仅保留 `EnterBootloader`、`Connect`、`Doctor` 三个运维子命令。
 
 ## 输出示例
 
@@ -130,27 +88,15 @@ F47AC10B58CC4372A5670E02B2C3D479
 
 ### 场景 1: 测试数据准备
 
-```powershell
-# 生成 100 个 UUID 作为测试 ID
-cargo run --release -- uuid --count 100 --output test_ids.txt
-```
+在生成数量中填入 100，生成 100 个 UUID 作为测试 ID，并可导出为 `test_ids.txt`。
 
 ### 场景 2: 批量主键生成
 
-```bash
-# 生成唯一 ID
-for i in {1..10}; do
-  uuid=$(cargo run --release -- uuid --no-dash --uppercase)
-  echo "ID_$i: $uuid"
-done
-```
+选择无连字符、大写格式并循环生成，即可得到形如 `ID_1: 550E8400E29B41D4A716446655440000` 的唯一 ID。
 
 ### 场景 3: 链路追踪 ID
 
-```powershell
-# 生成带连字符的标准格式 (适合日志追踪)
-cargo run --release -- uuid --count 5
-```
+生成带连字符的标准 v4 格式（如 5 个），适合写入日志作为追踪 ID。
 
 ## UUID 结构详解
 

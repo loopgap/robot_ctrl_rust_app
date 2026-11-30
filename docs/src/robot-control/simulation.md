@@ -8,7 +8,7 @@
 
 - 保留 Python 源码、配置、示例、文档、测试、`pyproject.toml`、`requirements.txt`、`uv.lock`。
 - 过滤 `.git`、虚拟环境、缓存、构建产物、字节码和生成位图。
-- `NOTICE.md` 记录源路径、MIT 元数据、过滤策略和 baseline：2026-06-07 在源工作树执行 `pytest --collect-only -q verification`，实际收集 1128 个测试。
+- `NOTICE.md` 记录源路径、上游许可证元数据、过滤策略和 baseline：2026-06-07 在源工作树执行 `pytest --collect-only -q verification`，实际收集 1128 个测试。
 
 该目录只作为可审计参考，不参与 v0.2.0 runtime 启动路径。
 

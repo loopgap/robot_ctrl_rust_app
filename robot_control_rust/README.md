@@ -9,7 +9,7 @@
 
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
 [![egui](https://img.shields.io/badge/egui-0.31-blue.svg)](https://github.com/emilk/egui)
-[![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](../LICENSE)
 
 ---
 
@@ -48,11 +48,11 @@
 
 | 类别 | 功能 |
 |------|------|
-| **核心架构** | 深度的双系统支持 (Win8+ & Ubuntu 20+)；基于 `ConnectionProvider` 的无阻塞并发通信基架 (Non-blocking I/O)，消除死锁与 UI 冻结。 |
-| **多协议通信** | Serial / TCP (Client+Server) / UDP / CAN 2.0 / CAN FD / USB (12种协议) / Modbus RTU / Modbus TCP |
+| **核心架构** | 双系统支持 (Windows 10+ & Ubuntu 20.04+)；基于 `ConnectionProvider` 的无阻塞并发通信基架 (Non-blocking I/O)，消除死锁与 UI 冻结。 |
+| **多协议通信** | Serial / TCP (Client+Server) / UDP / CAN 2.0 / CAN FD（软件模拟）/ USB CDC ACM（串口别名） / Modbus RTU / Modbus TCP |
 | **控制算法** | 经典 PID / 增量 PID / Bang-Bang / 模糊 PID / 串级 PID / Smith 预估 / ADRC / LADRC / LQR / MPC |
 | **智能调参** | 神经网络自适应调参 + LLM API 在线建议 |
-| **协议分析** | 帧深度解剖器 / 事务配对分析 / 工业 KPI 仪表盘 / USB 类协议特化 (CDC/HID/MSC/Audio/Video) |
+| **协议分析** | 日志/帧记录筛选（TX/RX/INFO）、关键词搜索与 CSV 导出 |
 | **CANopen** | 标准 CAN / CAN FD / EtherCAT CoE 三协议工具链（NMT/SDO/PDO/对象字典/帧分析） |
 | **数据可视化** | 折线图 / 散点图 / 柱状图 / 仪表盘 / 直方图 / 表格 (6种类型) |
 | **报文工具** | 模板式报文构建器 / 二进制解析器 / 14种字段类型 / 6种校验算法 |
@@ -193,9 +193,9 @@ cargo fmt --all -- --check
 ### Dashboard
 
 - **连接状态卡片**：Serial / TCP / UDP / CAN 连接状态与吞吐统计
-- **System Check**：启动自检（偏好路径、日志路径、MCP 端口、LLM URL、串口可用性）
-- **Runtime Metrics**：连接数、LLM 请求、MCP 连接数实时指标
-- **Check Updates**：支持 0.1.x 预发布阶段版本策略（`0.1.patch` 视为修复，`0.minor` 视为功能/变更）；优先读取更新清单（可配置通道/超时/Manifest URL），失败时回退到 `ROBOT_CONTROL_UPDATE_URL` 文档链接
+- **System Check**：启动自检（偏好路径、日志路径、LLM URL、串口可用性）
+- **Runtime Metrics**：连接数、LLM 请求数实时指标
+- **Check Updates**：支持 0.1.x 预发布阶段版本策略（`0.1.patch` 视为修复，`0.minor` 视为功能/变更）；优先读取更新清单（可配置通道/超时/Manifest URL，默认 Manifest URL 为空，需显式配置），失败时回退到 `ROBOT_CONTROL_UPDATE_URL` 文档链接
 - **快捷动作**：连接、启动/停止控制、急停、刷新端口
 
 ### Connections
@@ -208,9 +208,9 @@ cargo fmt --all -- --check
 | TCP | Client/Server 模式、Host、Port |
 | UDP | 本地/远端地址与端口 |
 | CAN 2.0 / CAN FD | 仲裁段波特率(9档)、采样点、SJW、FD数据段波特率(8档)、高级选项(终端电阻/监听/回环/重传/错误报告) |
-| USB | 12种协议(CDC ACM/HID/MSC/MIDI/Audio/Video等)、5种速度、VID/PID、端点配置 |
+| USB | CDC ACM（复用串口通道；HID/MSC/Audio 等类未实现） |
 | Modbus RTU/TCP | 功能码、地址、寄存器配置 |
-| MCP Server | 端口配置、Token 认证、启动/停止 |
+| MCP | 通过独立 `robot_control_mcp --stdio` 二进制提供；GUI 不启动 MCP，也不提供端口/Token 网络配置 |
 
 ### Serial Debug
 
@@ -273,46 +273,14 @@ cargo fmt --all -- --check
 
 ### Protocol Analysis
 
-多协议工业级协议分析器，支持 8 种协议：
+日志/帧记录分析与导出工具：
 
-| 协议 | 分析能力 |
-|------|----------|
-| Modbus RTU/TCP | 功能码识别、地址/寄存器/数量提取、CRC 校验验证 |
-| CAN 2.0 / CAN FD | COB-ID 角色识别、DLC 检查、帧类型分类 |
-| USB | Setup/Descriptor/BOT(CBW/CSW) 解剖、类请求特化解析、事务可视化 |
-| Serial / TCP / UDP | 通用帧统计 |
+- **方向筛选**：按 TX / RX / INFO 过滤记录条目
+- **关键词搜索**：在时间戳、通道、方向与数据内容中检索
+- **结果列表**：倒序展示最近最多 500 条匹配记录
+- **CSV 导出**：将分析结果导出为 CSV（timestamp/channel/direction/display_mode/data）
 
-**核心功能**：
-
-- **帧深度解剖器 (Frame Dissector)**
-  - 彩色 HEX 字节映射（每个字段不同颜色高亮）
-  - 字段分解表格（偏移/长度/名称/值/描述）
-  - 位级视图（单字节 8-bit 展开）
-  - 支持所有 8 种协议的专业解析
-
-- **事务配对分析 (Transaction Analysis)**
-  - Modbus：按事务 ID 或地址自动配对请求→响应
-  - CAN：按 COB-ID 关联帧
-  - 通用协议：按时间窗口匹配
-  - 响应时间统计
-
-- **工业 KPI 仪表盘**
-  - Payload Utilization（负载率）
-  - Frame Error Rate（帧错误率）
-  - BER(est)（估算误码率，ppm）
-  - IFG(avg) / Jitter(std)（帧间隔与抖动）
-  - Duplicate Payload Ratio（重复负载占比）
-
-- **协议诊断检查**：Modbus CRC 错误检测、CAN DLC 异常、帧格式校验
-- **CSV 导出**：分析结果一键导出
-
-**USB 特化能力（新增）**：
-
-- **类识别**：`UsbClassHint` 自动识别 Standard / CDC ACM / HID / Mass Storage / Audio / Video / Vendor
-- **请求映射**：支持标准请求 + CDC/HID/MSC/Audio/Video 类请求名映射
-- **描述符解析**：Device / Config / Interface / Endpoint / HID / CS_INTERFACE 逐字段解析
-- **MSC BOT 解析**：自动识别并解析 CBW/CSW，附带 SCSI opcode 名称
-- **CDC 数据阶段解析**：`SET_LINE_CODING` 与 `SET_CONTROL_LINE_STATE` 语义解码
+> 说明：当前版本不提供帧深度解剖器、事务配对分析或工业 KPI 仪表盘；CAN 为软件模拟/帧记录，USB 链路仅支持 CDC ACM。
 
 ### CANopen Tools
 
@@ -470,11 +438,11 @@ $$u = -K_1(x_1 - r) - K_2 \dot{x}_1 - K_i \int e \, dt$$
 
 ### 企业级菜单栏
 
-- 顶部 `File / Edit / View / Tools / Help` 五大菜单
+- 顶部 `File / Edit / View / Tools / Help / Language` 菜单
 - `File`：导出分析 CSV、导入预设、偏好设置、退出
 - `Edit`：清空日志、复制最后一帧、重置计数器
 - `View`：主题切换、侧栏切换、动效等级、语言切换
-- `Tools`：11 个页面直达 + MCP Server 开关
+- `Tools`：检查更新
 - `Help`：关于、快捷键、文档入口
 
 ### 动效四层级
@@ -502,9 +470,13 @@ $$u = -K_1(x_1 - r) - K_2 \dot{x}_1 - K_i \int e \, dt$$
 
 | 快捷键 | 功能 |
 |--------|------|
-| `Ctrl+1..9` | 快速切换主页面 |
 | `Ctrl+B` | 切换侧栏展开/收起 |
-| `Ctrl+M` | 循环切换动效层级 |
+| `Ctrl+S` | 保存偏好设置 |
+| `Ctrl+L` | 清除日志 |
+| `Ctrl+Shift+L` | 切换中英文 |
+| `F1` | 打开快捷键窗口 |
+| `F5` | 刷新串口列表 |
+| `Ctrl+滚轮` | 界面缩放 |
 
 ---
 
@@ -520,7 +492,7 @@ $$u = -K_1(x_1 - r) - K_2 \dot{x}_1 - K_i \int e \, dt$$
 
 自动保存：每 3 秒增量保存，退出时强制保存。
 
-恢复项目：语言、主题、侧栏状态、动效层级、最近页面、连接参数、解析模式、LLM/MCP 配置。
+恢复项目：语言、主题、侧栏状态、动效层级、最近页面、连接参数、解析模式、LLM 配置。
 
 ### 日志与追溯
 
@@ -538,8 +510,8 @@ $$u = -K_1(x_1 - r) - K_2 \dot{x}_1 - K_i \int e \, dt$$
 ### 安全
 
 - LLM API Key：支持 `LLM_API_KEY` 环境变量（UI 为掩码输入）
-- MCP Token：支持 `MCP_TOKEN` 环境变量或 UI 输入
-- 端口校验：TCP/UDP/MCP 端口统一 1~65535 范围校验
+- MCP：独立 stdio 二进制，不在 GUI 内启动，也没有网络端口/Token
+- 端口校验：TCP/UDP 端口统一 1~65535 范围校验
 
 ### 性能看门狗
 
@@ -580,8 +552,7 @@ GitHub Actions 工作流 `.github/workflows/platform-validation.yml`：
 
 ## 测试
 
-> 当前稳定版 v0.2.2：**1289 tests passed**（100% pass rate），0 clippy warnings，0 security vulnerabilities。  
-> 详见 [`release_notes/RELEASE_NOTES_v0.2.2.md`](../release_notes/RELEASE_NOTES_v0.2.2.md)。
+> CI 统一执行 `cargo test`（不在文档中固定测试数量）。测试矩阵如下。
 
 ### 测试矩阵
 
@@ -603,16 +574,15 @@ GitHub Actions 工作流 `.github/workflows/platform-validation.yml`：
 - [x] 10 种控制算法参数面板正确
 - [x] 底盘运动学代码示例可展开
 - [x] CAN/CAN FD 完整参数（波特率/采样点/SJW/高级选项）
-- [x] USB 12 种协议 + VID/PID + 速度 + 端点配置
+- [x] USB CDC ACM（复用串口通道）配置项
 - [x] Packet Builder / Parser 双标签
 - [x] Parser → Data Viz 联动通道
 - [x] Data Viz 六种图表类型
 - [x] LLM API 配置与调参建议
-- [x] MCP Server 配置、启动/停止
-- [x] Protocol Analysis 帧解剖器 + 事务分析 + 工业 KPI
+- [x] MCP Server（独立 `robot_control_mcp --stdio` 二进制）
+- [x] Protocol Analysis 日志/帧记录筛选 + 关键词搜索 + CSV 导出
 - [x] CANopen 三协议支持（标准 CAN / CAN FD / EtherCAT CoE）
-- [x] USB 多类协议特化分析（CDC/HID/MSC/Audio/Video）
-- [x] 企业级菜单栏（File/Edit/View/Tools/Help）
+- [x] 企业级菜单栏（File/Edit/View/Tools/Help/Language）
 - [x] Modbus RTU/TCP 帧构建 + 寄存器模拟
 - [x] 动效四层级切换 + Apple-like 过渡
 - [x] 偏好持久化（跨平台路径）
@@ -620,8 +590,8 @@ GitHub Actions 工作流 `.github/workflows/platform-validation.yml`：
 - [x] `cargo build` 编译通过
 - [x] `cargo fmt --check` 通过
 - [x] `cargo clippy` 0 warning
-- [x] `cargo test` 353 测试全部通过
-- [x] `cargo test --release` 353 测试全部通过
+- [x] `cargo test` 全部通过
+- [x] `cargo test --release` 全部通过
 
 ### target 目录瘦身（交付建议）
 
@@ -668,4 +638,4 @@ Remove-Item .\target\release\examples -Recurse -Force -ErrorAction SilentlyConti
 
 ## License
 
-MIT
+GPL-3.0-only

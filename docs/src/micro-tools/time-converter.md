@@ -33,37 +33,9 @@
 
 ## 使用方法
 
-### 交互模式
+工具通过 `rust_tools_suite` 的 GUI 界面使用：在工具列表中打开「时间戳转换」，选择转换方向（Unix 秒 / Unix 毫秒 / 时间字符串），必要时指定时区与输出格式后执行。
 
-```powershell
-cargo run -- time
-```
-
-### 命令行模式
-
-```powershell
-# Unix 秒转时间
-cargo run --release -- time --from-unix 1705312345
-
-# Unix 毫秒转时间
-cargo run --release -- time --from-unix-ms 1705312345123
-
-# 时间转 Unix 秒
-cargo run --release -- time --to-unix "2024-01-15 10:23:45"
-
-# 指定时区
-cargo run --release -- time --from-unix 1705312345 --timezone "Asia/Shanghai"
-```
-
-### 参数选项
-
-| 参数 | 说明 |
-|------|------|
-| `--from-unix` | 从 Unix 秒转换 |
-| `--from-unix-ms` | 从 Unix 毫秒转换 |
-| `--to-unix` | 转换为 Unix 秒 |
-| `--timezone` | 指定时区 |
-| `--format` | 输出格式 |
+> 注：`rust_tools_suite` 不提供按工具名调用的命令行子命令。CLI 仅保留 `EnterBootloader`、`Connect`、`Doctor` 三个运维子命令。
 
 ## 时区列表
 
@@ -111,34 +83,15 @@ cargo run --release -- time --from-unix 1705312345 --timezone "Asia/Shanghai"
 
 ### 场景 1: 日志时间对时
 
-```powershell
-# 日志时间
-2024-01-15 10:23:45.123 INFO Server started
-
-# 转换为 Unix 时间戳
-cargo run --release -- time --to-unix "2024-01-15 10:23:45"
-# 输出: 1705312425
-```
+日志时间 `2024-01-15 10:23:45.123 INFO Server started` 转换为 Unix 时间戳约为 `1705312425`。
 
 ### 场景 2: 链路回放
 
-```powershell
-# 获取时间戳范围
-cargo run --release -- time --from-unix 1705312345
-cargo run --release -- time --from-unix 1705315945
-# 差值 = 1 小时
-```
+分别将 `1705312345` 与 `1705315945` 转为可读时间，两者差值恰为 1 小时，可作为回放区间。
 
 ### 场景 3: 跨时区问题排查
 
-```powershell
-# 欧洲团队日志 (UTC+1)
-2024-01-15T11:23:45+01:00
-
-# 转换为北京时间
-cargo run --release -- time --from-unix 1705312425 --timezone "Asia/Shanghai"
-# 输出: 2024-01-15 18:23:45
-```
+欧洲团队日志 `2024-01-15T11:23:45+01:00`（UTC+1）对应 Unix 时间戳 `1705312425`，在 `Asia/Shanghai` 时区显示为 `2024-01-15 18:23:45`。
 
 ## 状态流转
 

@@ -4,7 +4,7 @@
 
 - Windows 10+
 - macOS 10.15+
-- Debian / Ubuntu 系 Linux
+- Ubuntu 20.04+（Debian / Ubuntu 系）
 - Rust stable
 
 ## 构建依赖
