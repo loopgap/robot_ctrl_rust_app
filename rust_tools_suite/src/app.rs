@@ -944,10 +944,15 @@ impl ToolSuiteApp {
                         self.language.label()
                     ));
                     ui.separator();
-                    ui.label(language.tr(
-                        "统一聚合 10 款高频工具，提供响应式布局、闭环流程面板、文件导入导出与双语体验。",
-                        "A unified desktop suite for 10 high-frequency tools with responsive layout, workflow guidance, file I/O, and bilingual UX.",
-                    ));
+                    let tool_count = ActiveTool::all().len().to_string();
+                    ui.label(
+                        language
+                            .tr(
+                                "统一聚合 {} 款高频工具，提供响应式布局、闭环流程面板、文件导入导出与双语体验。",
+                                "A unified desktop suite for {} high-frequency tools with responsive layout, workflow guidance, file I/O, and bilingual UX.",
+                            )
+                            .replace("{}", &tool_count),
+                    );
                 });
             self.show_about = open;
         }
@@ -1083,12 +1088,15 @@ impl eframe::App for ToolSuiteApp {
                                 .tr("Rust Tools Suite · 中文", "Rust Tools Suite · English"),
                         );
                     });
+                    let tool_count = ActiveTool::all().len().to_string();
                     ui.colored_label(
                         ACCENT_COLOR,
-                        self.language.tr(
-                            "10 款工具统一管理 · 响应式桌面工作流",
-                            "Unified management for 10 tools · responsive desktop workflow",
-                        ),
+                        self.language
+                            .tr(
+                                "{} 款工具统一管理 · 响应式桌面工作流",
+                                "Unified management for {} tools · responsive desktop workflow",
+                            )
+                            .replace("{}", &tool_count),
                     );
                 });
             });

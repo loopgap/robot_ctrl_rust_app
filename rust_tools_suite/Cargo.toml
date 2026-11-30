@@ -23,6 +23,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 regex = { workspace = true }
+csv = { workspace = true }
 crc32fast = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }

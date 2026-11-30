@@ -78,14 +78,6 @@ fn include_direction(state: &AppState, direction: LogDirection) -> bool {
     }
 }
 
-fn contains_query(state: &AppState, haystack: &str) -> bool {
-    let query = state.ui.analysis_query.trim();
-    if query.is_empty() {
-        return true;
-    }
-    haystack.to_lowercase().contains(&query.to_lowercase())
-}
-
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let theme = state.theme.clone();
     let lang = state.lang();
@@ -130,6 +122,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     settings_card(ui, |ui| {
         section_title(ui, tr_results(lang));
 
+        let query = state.ui.analysis_query.trim().to_lowercase();
         let filtered: Vec<_> = state
             .log
             .log_entries
@@ -160,16 +153,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             return;
         }
 
+        const ROW_HEIGHT: f32 = 20.0;
         egui::ScrollArea::vertical()
             .max_height(420.0)
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for entry in filtered {
+            .show_rows(ui, ROW_HEIGHT, filtered.len(), |ui, row_range| {
+                for index in row_range {
+                    let entry = filtered[index];
                     let dir_label = direction_label(entry.direction);
                     let dir_color = direction_color(entry.direction, &theme);
                     let bg_chip = dir_color.gamma_multiply(0.18);
 
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(
                             RichText::new(&entry.timestamp)
@@ -196,11 +191,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                                         .monospace(),
                                 );
                             });
-                        ui.label(
-                            RichText::new(entry.format_data())
-                                .size(12.0)
-                                .color(theme.text_primary)
-                                .monospace(),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(entry.format_data())
+                                    .size(12.0)
+                                    .color(theme.text_primary)
+                                    .monospace(),
+                            )
+                            .truncate(),
                         );
                     });
                 }

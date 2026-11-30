@@ -204,15 +204,26 @@ impl CsvCleanerTool {
         self.executed = true;
         self.exported = false;
 
-        let mut rows: Vec<String> = Vec::new();
-        let mut width: Option<usize> = None;
-        let mut invalid = 0usize;
-
-        for raw in self.input.lines() {
-            let line = raw.trim();
-            if line.is_empty() {
-                continue;
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut parse_error = None;
+        let mut reader = csv::ReaderBuilder::new()
+            .has_headers(false)
+            .flexible(true)
+            .from_reader(self.input.as_bytes());
+        for record in reader.records() {
+            match record {
+                Ok(record) => rows.push(
+                    record
+                        .iter()
+                        .map(|field| field.trim().to_string())
+                        .collect(),
+                ),
+                Err(error) => {
+                    parse_error = Some(error.to_string());
+                    break;
+                }
             }
+        }
 
             let cols: Vec<String> = line.split(',').map(|c| c.trim().to_string()).collect();
             if let Some(w) = width {
@@ -222,27 +233,34 @@ impl CsvCleanerTool {
             } else {
                 width = Some(cols.len());
             }
-            rows.push(cols.join(","));
+            output_rows.extend(data_rows);
         }
 
-        if self.dedup {
-            rows.sort();
-            rows.dedup();
+        let mut writer = csv::WriterBuilder::new()
+            .has_headers(false)
+            .from_writer(Vec::new());
+        for row in &output_rows {
+            let _ = writer.write_record(row);
         }
+        let bytes = writer.into_inner().unwrap_or_default();
+        self.output = String::from_utf8_lossy(&bytes).trim_end().to_string();
 
-        self.output = rows.join("\n");
-        self.verified = invalid == 0;
-        self.detail = if self.verified {
+        self.verified = parse_error.is_none() && invalid == 0;
+        self.detail = if let Some(error) = parse_error {
             match lang {
-                Language::Zh => format!("清洗完成：{} 行，列宽一致", rows.len()),
-                Language::En => format!("Cleaned {} rows with consistent columns", rows.len()),
+                Language::Zh => format!("CSV 解析失败：{error}"),
+                Language::En => format!("CSV parse failed: {error}"),
             }
         } else {
             match lang {
-                Language::Zh => format!("清洗完成：{} 行，{} 行列宽不一致", rows.len(), invalid),
+                Language::Zh => format!(
+                    "清洗完成：{} 行，{} 行列宽不一致",
+                    output_rows.len(),
+                    invalid
+                ),
                 Language::En => format!(
                     "Cleaned {} rows, {} rows have inconsistent columns",
-                    rows.len(),
+                    output_rows.len(),
                     invalid
                 ),
             }
@@ -265,6 +283,22 @@ mod tests {
 
         tool.execute(Language::En);
         assert!(tool.verified);
+        assert_eq!(tool.output.lines().count(), 3);
+        assert_eq!(tool.output.lines().next(), Some("id,name"));
+    }
+
+    #[test]
+    fn test_csv_cleaner_preserves_header_and_quoted_commas() {
+        let mut tool = CsvCleanerTool {
+            input: "id,name\n1,\"Alice,Smith\"\n1,\"Alice,Smith\"\n2,Bob\n".to_string(),
+            dedup: true,
+            ..Default::default()
+        };
+
+        tool.execute(Language::En);
+        assert!(tool.verified);
+        assert_eq!(tool.output.lines().next(), Some("id,name"));
+        assert!(tool.output.contains("\"Alice,Smith\""));
         assert_eq!(tool.output.lines().count(), 3);
     }
 

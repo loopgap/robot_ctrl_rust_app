@@ -51,7 +51,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 })
                 .clicked()
             {
-                state.control.emergency_stop();
+                state.emergency_stop();
             }
 
             ui.add_space(12.0);

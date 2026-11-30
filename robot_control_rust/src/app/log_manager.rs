@@ -11,10 +11,15 @@ pub struct LogManager {
     pub tx_count: usize,
     pub rx_count: usize,
     pub info_count: usize,
+    stored_bytes: usize,
 }
 
 impl LogManager {
     pub const MAX_LOG: usize = 5000;
+    /// Hard memory budget for the in-memory log ring. A single entry is also
+    /// truncated to avoid one oversized UDP burst pinning the whole budget.
+    pub const MAX_LOG_BYTES: usize = 16 * 1024 * 1024;
+    pub const MAX_ENTRY_BYTES: usize = 1024 * 1024;
 
     pub fn new() -> Self {
         Self {
@@ -22,34 +27,12 @@ impl LogManager {
             tx_count: 0,
             rx_count: 0,
             info_count: 0,
+            stored_bytes: 0,
         }
     }
 
     pub fn add_log(&mut self, direction: LogDirection, msg: &str) {
-        // 递增新条目的计数器
-        match direction {
-            LogDirection::Tx => self.tx_count += 1,
-            LogDirection::Rx => self.rx_count += 1,
-            LogDirection::Info => self.info_count += 1,
-        }
-        let entry = LogEntry {
-            timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
-            direction,
-            data: msg.as_bytes().to_vec(),
-            display_mode: DisplayMode::Ascii,
-            channel: "System".into(),
-        };
-        self.log_entries.push_back(entry);
-        if self.log_entries.len() > Self::MAX_LOG {
-            let removed = self.log_entries.pop_front();
-            if let Some(r) = removed {
-                match r.direction {
-                    LogDirection::Tx => self.tx_count = self.tx_count.saturating_sub(1),
-                    LogDirection::Rx => self.rx_count = self.rx_count.saturating_sub(1),
-                    LogDirection::Info => self.info_count = self.info_count.saturating_sub(1),
-                }
-            }
-        }
+        self.add_log_with_display_mode(direction, msg, DisplayMode::Ascii, "System");
     }
 
     pub fn add_log_with_display_mode(
@@ -59,28 +42,49 @@ impl LogManager {
         display_mode: DisplayMode,
         channel: &str,
     ) {
-        // 递增新条目的计数器
+        self.add_log_bytes(direction, msg.as_bytes(), display_mode, channel);
+    }
+
+    /// Store raw bytes unchanged. String-based callers must not be used for
+    /// binary device traffic: `from_utf8_lossy` destroys non-UTF-8 bytes.
+    pub fn add_log_bytes(
+        &mut self,
+        direction: LogDirection,
+        data: &[u8],
+        display_mode: DisplayMode,
+        channel: &str,
+    ) {
         match direction {
             LogDirection::Tx => self.tx_count += 1,
             LogDirection::Rx => self.rx_count += 1,
             LogDirection::Info => self.info_count += 1,
         }
+        let data = &data[..data.len().min(Self::MAX_ENTRY_BYTES)];
         let entry = LogEntry {
             timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
             direction,
-            data: msg.as_bytes().to_vec(),
+            data: data.to_vec(),
             display_mode,
             channel: channel.into(),
         };
+        self.stored_bytes += entry.stored_size();
         self.log_entries.push_back(entry);
-        if self.log_entries.len() > Self::MAX_LOG {
-            let removed = self.log_entries.pop_front();
-            if let Some(r) = removed {
-                match r.direction {
-                    LogDirection::Tx => self.tx_count = self.tx_count.saturating_sub(1),
-                    LogDirection::Rx => self.rx_count = self.rx_count.saturating_sub(1),
-                    LogDirection::Info => self.info_count = self.info_count.saturating_sub(1),
-                }
+        self.enforce_limits(Self::MAX_LOG);
+    }
+
+    /// Drop oldest entries and keep counters/byte accounting consistent with
+    /// the current ring contents. Used both on insert and profile changes.
+    pub fn enforce_limits(&mut self, max_entries: usize) {
+        let max_entries = max_entries.max(1);
+        while self.log_entries.len() > max_entries || self.stored_bytes > Self::MAX_LOG_BYTES {
+            let Some(removed) = self.log_entries.pop_front() else {
+                break;
+            };
+            self.stored_bytes = self.stored_bytes.saturating_sub(removed.stored_size());
+            match removed.direction {
+                LogDirection::Tx => self.tx_count = self.tx_count.saturating_sub(1),
+                LogDirection::Rx => self.rx_count = self.rx_count.saturating_sub(1),
+                LogDirection::Info => self.info_count = self.info_count.saturating_sub(1),
             }
         }
     }
@@ -180,6 +184,18 @@ mod tests {
     }
 
     #[test]
+    fn test_profile_trim_keeps_counts_consistent() {
+        let mut lm = LogManager::new();
+        for _ in 0..100 {
+            lm.add_log(LogDirection::Rx, "rx");
+        }
+        lm.enforce_limits(10);
+        assert_eq!(lm.len(), 10);
+        let (tx, rx, info) = lm.counts();
+        assert_eq!((tx, rx, info), (0, 10, 0));
+    }
+
+    #[test]
     fn test_add_log_with_display_mode() {
         let mut lm = LogManager::new();
         lm.add_log_with_display_mode(LogDirection::Tx, "test", DisplayMode::Hex, "CAN");
@@ -264,5 +280,17 @@ mod tests {
         assert_eq!(lm.len(), 2);
         assert_eq!(lm.log_entries[0].channel, "Serial");
         assert_eq!(lm.log_entries[1].channel, "TCP");
+    }
+
+    #[test]
+    fn add_log_bytes_preserves_non_utf8_wire_bytes() {
+        let mut lm = LogManager::new();
+        lm.add_log_bytes(
+            LogDirection::Rx,
+            &[0x00, 0x7F, 0x80, 0xFE, 0xFF],
+            DisplayMode::Hex,
+            "Serial",
+        );
+        assert_eq!(lm.log_entries[0].data, vec![0x00, 0x7F, 0x80, 0xFE, 0xFF]);
     }
 }

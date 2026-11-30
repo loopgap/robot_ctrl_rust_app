@@ -17,14 +17,15 @@ use simulation_lab::SimulationLabState;
 use visualization_store::VisualizationStore;
 
 use crate::i18n::Language;
+use crate::models::data_channel::RobotStateField;
 use crate::models::*;
-use crate::services::mcp_server;
+
 use crate::services::*;
 use robot_control_core::error::{AppError, AppResult};
-use std::collections::VecDeque;
+
 use std::fs::{metadata, OpenOptions};
-use std::io::Write;
-use std::net::TcpListener;
+use std::io::{BufWriter, Write};
+
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
 use std::thread;
@@ -129,6 +130,11 @@ pub enum DisplayMode {
 }
 
 impl LogEntry {
+    /// Approximate heap footprint used by the log memory budget.
+    pub fn stored_size(&self) -> usize {
+        self.data.len() + self.timestamp.len() + self.channel.len() + 64
+    }
+
     pub fn format_data(&self) -> String {
         let mut buf = String::with_capacity(self.data.len() * 3);
         self.format_data_to(&mut buf);
@@ -300,11 +306,6 @@ pub struct UiState {
     pub llm_last_response: String,
     pub llm_loading: bool,
 
-    // MCP server settings
-    pub mcp_port_text: String,
-    pub mcp_token_text: String,
-    pub mcp_running: bool,
-
     // Sidebar
     pub sidebar_expanded: bool,
 
@@ -419,9 +420,6 @@ impl Default for UiState {
             llm_temperature_text: "0.3".into(),
             llm_last_response: String::new(),
             llm_loading: false,
-            mcp_port_text: "3000".into(),
-            mcp_token_text: String::new(),
-            mcp_running: false,
             sidebar_expanded: true,
             motion_level_idx: 2,
             ui_scale_percent: 150,
@@ -643,15 +641,11 @@ impl AppState {
                 s.ui.llm_api_key = api_key;
             }
         }
-        if let Ok(mcp_token) = std::env::var("MCP_TOKEN") {
-            if !mcp_token.trim().is_empty() {
-                s.ui.mcp_token_text = mcp_token;
-            }
-        }
         s.load_user_preferences();
         s.apply_performance_profile();
         s.platform_support_note = s.detect_platform_support_note();
         s.refresh_resource_status();
+        s.refresh_ports();
         s.run_system_check();
         s
     }
@@ -670,15 +664,10 @@ impl AppState {
         }
     }
 
-    fn trim_vec_deque<T>(items: &mut VecDeque<T>, max_len: usize) {
-        if items.len() > max_len {
-            items.drain(..items.len() - max_len);
-        }
-    }
 
     pub fn apply_performance_profile(&mut self) {
         let profile = self.performance_profile();
-        Self::trim_vec_deque(&mut self.log.log_entries, profile.max_log_entries.max(1));
+        self.log.enforce_limits(profile.max_log_entries.max(1));
         Self::trim_vec(
             &mut self.conn.pending_log_lines,
             profile.max_pending_log_lines.max(1),
@@ -779,14 +768,19 @@ impl AppState {
         p
     }
 
-    fn rotate_log_if_needed(path: &PathBuf) {
+    fn rotate_log_if_needed(path: &PathBuf) -> std::io::Result<()> {
         if let Ok(meta) = metadata(path) {
             if meta.len() > LOG_FILE_MAX_BYTES {
                 let mut backup = path.clone();
                 backup.set_extension("log.1");
-                let _ = std::fs::rename(path, backup);
+                // Windows rename does not replace an existing destination.
+                if backup.exists() {
+                    std::fs::remove_file(&backup)?;
+                }
+                std::fs::rename(path, backup)?;
             }
         }
+        Ok(())
     }
 
     fn append_log(&mut self, entry: &LogEntry) {
@@ -832,13 +826,31 @@ impl AppState {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        Self::rotate_log_if_needed(&path);
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-            for line in self.conn.pending_log_lines.drain(..) {
-                let _ = writeln!(f, "{}", line);
-            }
-            self.conn.last_log_flush_instant = now;
+        if let Err(e) = Self::rotate_log_if_needed(&path) {
+            warn!("Log rotate failed ({}): {}", path.display(), e);
+            return;
         }
+        let mut file = match OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => f,
+            Err(e) => {
+                warn!("Log file open failed ({}): {}", path.display(), e);
+                return;
+            }
+        };
+        let mut writer = BufWriter::new(&mut file);
+        for line in &self.conn.pending_log_lines {
+            if let Err(e) = writeln!(writer, "{line}") {
+                warn!("Log write failed ({}): {}", path.display(), e);
+                return;
+            }
+        }
+        if let Err(e) = writer.flush() {
+            warn!("Log flush failed ({}): {}", path.display(), e);
+            return;
+        }
+        // Only clear after the whole batch reached the OS buffer.
+        self.conn.pending_log_lines.clear();
+        self.conn.last_log_flush_instant = now;
     }
 
     pub fn report_error(&mut self, message: impl Into<String>) {
@@ -905,33 +917,16 @@ impl AppState {
             .unwrap_or(false);
         self.push_check("Log path", log_ok, log_path.display().to_string());
 
-        let mcp_port_ok = parse_port(&self.ui.mcp_port_text, "MCP port").is_ok();
-        if mcp_port_ok {
-            let port = self.ui.mcp_port_text.trim().parse::<u16>().unwrap_or(0);
-            let bind_ok = if self.ui.mcp_running {
-                true
-            } else {
-                TcpListener::bind(("127.0.0.1", port)).is_ok()
-            };
-            let detail = if self.ui.mcp_running {
-                format!("127.0.0.1:{} (running)", port)
-            } else {
-                format!("127.0.0.1:{}", port)
-            };
-            self.push_check("MCP port available", bind_ok, detail);
-        } else {
-            self.push_check("MCP port available", false, "invalid mcp port");
-        }
-
         let llm_ok = !self.ui.llm_api_url.trim().is_empty();
         self.push_check("LLM API URL", llm_ok, self.ui.llm_api_url.clone());
 
-        let serial_ok = !self.conn.available_ports.is_empty();
-        self.push_check(
-            "Serial ports",
-            serial_ok,
-            format!("{} ports detected", self.conn.available_ports.len()),
-        );
+        let serial_ok = !self.conn.available_ports.is_empty() || self.conn.port_scan_in_progress;
+        let serial_detail = if self.conn.port_scan_in_progress {
+            "scanning serial ports".to_string()
+        } else {
+            format!("{} ports detected", self.conn.available_ports.len())
+        };
+        self.push_check("Serial ports", serial_ok, serial_detail);
 
         info!(
             target: "self_check",
@@ -1010,6 +1005,15 @@ impl AppState {
         serde_json::from_str::<UpdateManifest>(&text).map_err(|e| format!("JSON parse failed: {e}"))
     }
 
+    fn safe_update_notes_url(&self, raw: &str) -> String {
+        let candidate = raw.trim();
+        if candidate.starts_with("https://") {
+            candidate.to_string()
+        } else {
+            self.update_doc_url()
+        }
+    }
+
     fn evaluate_update_manifest(
         &self,
         manifest: &UpdateManifest,
@@ -1044,11 +1048,7 @@ impl AppState {
         if !manifest.min_supported_version.trim().is_empty() {
             if let Some(min_supported) = parse_version_triplet(&manifest.min_supported_version) {
                 if current < min_supported {
-                    let url = if manifest.notes_url.trim().is_empty() {
-                        self.update_doc_url()
-                    } else {
-                        manifest.notes_url.trim().to_string()
-                    };
+                    let url = self.safe_update_notes_url(&manifest.notes_url);
                     return Ok((
                         true,
                         format!(
@@ -1072,11 +1072,7 @@ impl AppState {
         } else {
             format!("Already latest: {} ({})", self.build_version, hint)
         };
-        let url = if manifest.notes_url.trim().is_empty() {
-            self.update_doc_url()
-        } else {
-            manifest.notes_url.trim().to_string()
-        };
+        let url = self.safe_update_notes_url(&manifest.notes_url);
         Ok((available, detail, url, latest_raw.to_string()))
     }
 
@@ -1087,12 +1083,29 @@ impl AppState {
         )
     }
 
-    pub fn trigger_update_check(&mut self) -> String {
+    pub fn trigger_update_check(&mut self) {
         self.update_last_checked_at = chrono::Local::now().format("%H:%M:%S").to_string();
         let manifest_url = self.update_manifest_url();
-        let fallback_url = self.update_doc_url();
+        if manifest_url.trim().is_empty() {
+            self.update_available = false;
+            self.update_status_detail = "No update manifest configured".into();
+            self.status_message = self.update_status_detail.clone();
+            return;
+        }
+        let timeout_ms = self.ui.update_check_timeout_ms;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.external.update_result_rx = Some(rx);
+        self.status_message = "Checking for updates...".into();
 
-        match self.fetch_update_manifest(&manifest_url) {
+        thread::spawn(move || {
+            let result = Self::fetch_update_manifest(&manifest_url, u64::from(timeout_ms));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn apply_update_result(&mut self, result: Result<UpdateManifest, String>) {
+        let manifest_url = self.update_manifest_url();
+        match result {
             Ok(manifest) => match self.evaluate_update_manifest(&manifest) {
                 Ok((available, detail, target_url, latest_version)) => {
                     self.update_available = available;
@@ -1109,7 +1122,6 @@ impl AppState {
                         available = self.update_available,
                         "update_check_completed"
                     );
-                    target_url
                 }
                 Err(e) => {
                     self.update_available = false;
@@ -1117,7 +1129,6 @@ impl AppState {
                     self.status_message = self.update_status_detail.clone();
                     self.add_info_log(&format!("Update warning: {}", self.update_status_detail));
                     warn!(target: "app", error = %e, "update_check_evaluate_failed");
-                    fallback_url
                 }
             },
             Err(e) => {
@@ -1129,7 +1140,6 @@ impl AppState {
                 self.status_message = self.update_status_detail.clone();
                 self.add_info_log(&format!("Update warning: {}", self.update_status_detail));
                 warn!(target: "app", error = %e, url = %manifest_url, "update_manifest_fetch_failed");
-                fallback_url
             }
         }
     }
@@ -1140,12 +1150,6 @@ impl AppState {
         (ok, total)
     }
 
-    pub fn mcp_metrics_snapshot(&self) -> (u64, u64) {
-        match self.external.mcp_shared_state.try_lock() {
-            Ok(s) => (s.request_count, s.unauthorized_count),
-            Err(_) => (0, 0),
-        }
-    }
 
     // 用户偏好设置
     fn to_user_preferences(&self) -> UserPreferences {
@@ -1161,12 +1165,11 @@ impl AppState {
             sidebar_expanded: self.ui.sidebar_expanded,
             motion_level_idx: self.ui.motion_level_idx.min(3),
             active_tab_idx,
+            presets: self.control.presets.clone(),
             parser_auto_parse: self.ui.parser_auto_parse,
             display_mode: self.ui.display_mode,
             llm_api_url: self.ui.llm_api_url.clone(),
             llm_model_name: self.ui.llm_model_name.clone(),
-            mcp_port_text: self.ui.mcp_port_text.clone(),
-            mcp_token_text: self.ui.mcp_token_text.clone(),
             active_conn: self.conn.active_conn,
             serial_config: self.conn.serial.config.clone(),
             tcp_host: self.ui.tcp_host.clone(),
@@ -1228,6 +1231,7 @@ impl AppState {
         self.active_tab = *ActiveTab::all()
             .get(prefs.active_tab_idx)
             .unwrap_or(&ActiveTab::Dashboard);
+        self.control.presets = prefs.presets;
         self.ui.parser_auto_parse = prefs.parser_auto_parse;
         self.ui.display_mode = prefs.display_mode;
         self.ui.llm_api_url = prefs.llm_api_url;
@@ -1303,23 +1307,40 @@ impl AppState {
     }
 
     fn load_user_preferences_from_path(&mut self, path: &std::path::Path) {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            match serde_json::from_str::<UserPreferences>(&text) {
-                Ok(prefs) => {
-                    self.apply_user_preferences(prefs);
-                    self.status_message = "Preferences loaded".into();
+        let backup_path = path.with_extension("json.bak");
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(_) => match std::fs::read_to_string(&backup_path) {
+                Ok(text) => text,
+                Err(_) => return,
+            },
+        };
+
+        match serde_json::from_str::<UserPreferences>(&text) {
+            Ok(prefs) => {
+                self.apply_user_preferences(prefs);
+                self.status_message = "Preferences loaded".into();
+            }
+            Err(e) => {
+                let ts = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+                let mut corrupt = path.to_path_buf();
+                if let Some(ext) = path.extension() {
+                    corrupt.set_extension(format!("{}.corrupt_{}", ext.to_string_lossy(), ts));
+                } else {
+                    corrupt.set_extension(format!("corrupt_{ts}"));
                 }
-                Err(e) => {
-                    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-                    let mut backup = path.to_path_buf();
-                    if let Some(ext) = path.extension() {
-                        backup.set_extension(format!("{}.corrupt_{}", ext.to_string_lossy(), ts));
-                    } else {
-                        backup.set_extension(format!("corrupt_{}", ts));
+                let _ = std::fs::copy(path, &corrupt);
+                // Try the last known-good backup before falling back to defaults.
+                if let Ok(backup_text) = std::fs::read_to_string(&backup_path) {
+                    if let Ok(prefs) = serde_json::from_str::<UserPreferences>(&backup_text) {
+                        self.apply_user_preferences(prefs);
+                        self.report_error(format!(
+                            "Preferences parse failed; recovered backup: {e}"
+                        ));
+                        return;
                     }
-                    let _ = std::fs::copy(path, &backup);
-                    self.report_error(format!("Preferences parse failed: {}", e));
                 }
+                self.report_error(format!("Preferences parse failed: {e}"));
             }
         }
     }
@@ -1330,32 +1351,14 @@ impl AppState {
     }
 
     fn save_user_preferences_to_path(&mut self, path: &std::path::Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         match serde_json::to_string_pretty(&self.to_user_preferences()) {
             Ok(text) => {
-                let mut tmp_path = path.to_path_buf();
-                tmp_path.set_extension("json.tmp");
-                if let Err(e) = std::fs::write(&tmp_path, text) {
-                    self.report_error(format!("Preferences save failed: {}", e));
-                    return;
-                }
-
-                if path.exists() {
-                    let mut bak_path = path.to_path_buf();
-                    bak_path.set_extension("json.bak");
-                    let _ = std::fs::copy(path, bak_path);
-                    let _ = std::fs::remove_file(path);
-                }
-
-                if let Err(e) = std::fs::rename(&tmp_path, path) {
-                    self.report_error(format!("Preferences commit failed: {}", e));
-                    let _ = std::fs::remove_file(&tmp_path);
+                if let Err(e) = Self::write_preferences_snapshot(path, &text) {
+                    self.report_error(format!("Preferences save failed: {e}"));
                 }
             }
             Err(e) => {
-                self.report_error(format!("Preferences serialize failed: {}", e));
+                self.report_error(format!("Preferences serialize failed: {e}"));
             }
         }
     }
@@ -1374,25 +1377,42 @@ impl AppState {
     pub fn write_preferences_snapshot(path: &Path, text: &str) -> AppResult<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Preferences create dir failed: {}", e))?;
+                .map_err(|e| format!("Preferences create dir failed: {e}"))?;
         }
 
-        let mut tmp_path = path.to_path_buf();
-        tmp_path.set_extension("json.tmp");
-        std::fs::write(&tmp_path, text).map_err(|e| format!("Preferences save failed: {}", e))?;
+        // Unique temp name: the autosave worker and on_exit may race.
+        let tmp_path = path.with_extension(format!(
+            "json.tmp.{}.{}",
+            std::process::id(),
+            chrono::Local::now()
+                .timestamp_nanos_opt()
+                .unwrap_or_default()
+        ));
+        std::fs::write(&tmp_path, text).map_err(|e| format!("Preferences save failed: {e}"))?;
 
         if path.exists() {
-            let mut bak_path = path.to_path_buf();
-            bak_path.set_extension("json.bak");
+            let bak_path = path.with_extension("json.bak");
             let _ = std::fs::copy(path, &bak_path);
-            let _ = std::fs::remove_file(path);
         }
 
-        std::fs::rename(&tmp_path, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_path);
-            format!("Preferences commit failed: {}", e)
-        })?;
-        Ok(())
+        // Preferred atomic replace. Fall back to copy for platforms/filesystems
+        // where rename cannot replace an existing file.
+        match std::fs::rename(&tmp_path, path) {
+            Ok(()) => Ok(()),
+            Err(rename_err) => match std::fs::copy(&tmp_path, path) {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    Ok(())
+                }
+                Err(copy_err) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    Err(format!(
+                        "Preferences commit failed (rename: {rename_err}; copy: {copy_err})"
+                    )
+                    .into())
+                }
+            },
+        }
     }
 
     pub fn reset_user_preferences(&mut self) {
@@ -1489,10 +1509,8 @@ impl AppState {
 
         if !previous.is_empty() && self.conn.available_ports.iter().any(|p| p == &previous) {
             self.conn.serial.config.port_name = previous;
-            self.status_message = format!(
-                "Serial ports refreshed: {} detected",
-                self.conn.available_ports.len()
-            );
+            self.status_message =
+                crate::i18n::Tr::found_ports(self.conn.available_ports.len(), self.lang());
             return;
         }
 
@@ -1571,6 +1589,11 @@ impl AppState {
         if self.conn.active_conn == conn {
             return;
         }
+        if self.is_any_connected() {
+            // Do not leave a hidden Serial/TCP/UDP worker running when the
+            // user switches the visible protocol target.
+            self.disconnect_active();
+        }
         self.conn.set_active_connection(conn);
         self.status_message =
             "Connection target changed. Refresh ports and connect when ready.".into();
@@ -1599,6 +1622,15 @@ impl AppState {
             return;
         }
 
+        if self.conn.tcp_connect_in_progress
+            && matches!(
+                self.conn.active_conn,
+                ConnectionType::Tcp | ConnectionType::ModbusTcp
+            )
+        {
+            return;
+        }
+
         let supported = matches!(
             self.conn.active_conn,
             ConnectionType::Serial
@@ -1613,7 +1645,8 @@ impl AppState {
         }
 
         if self.active_status().is_connected() {
-            self.clear_reconnect_schedule();
+            // Connected is healthy: clear pending backoff but stay armed.
+            self.conn.reset_reconnect_progress();
             return;
         }
 
@@ -1622,7 +1655,7 @@ impl AppState {
             ConnectionType::Serial | ConnectionType::Usb | ConnectionType::ModbusRtu
         ) && self.conn.serial.config.port_name.trim().is_empty()
         {
-            self.clear_reconnect_schedule();
+            self.conn.reset_reconnect_progress();
             self.status_message =
                 "Reconnect waiting for a selected serial port. Click Refresh ports.".into();
             return;
@@ -1708,17 +1741,7 @@ impl AppState {
                 }
                 self.conn.tcp.port = parse_port(&self.ui.tcp_port_text, "TCP port")?;
                 self.conn.tcp.is_server = self.ui.tcp_is_server;
-                if self.ui.tcp_is_server {
-                    self.conn
-                        .tcp
-                        .start_server()
-                        .map_err(|e| format!("TCP server start failed: {e}"))
-                } else {
-                    self.conn
-                        .tcp
-                        .connect_client()
-                        .map_err(|e| format!("TCP client connect failed: {e}"))
-                }
+                self.start_tcp_connect_worker()
             }
             ConnectionType::Udp => {
                 self.conn.udp.local_port =
@@ -1745,6 +1768,10 @@ impl AppState {
             self.conn.active_conn,
             ConnectionType::Serial | ConnectionType::Usb | ConnectionType::ModbusRtu
         );
+
+        if result.is_ok() {
+            self.conn.last_rx_instant = Some(Instant::now());
+        }
 
         match &result {
             Ok(_) if is_serial_mode => {
@@ -1793,12 +1820,47 @@ impl AppState {
         Ok(())
     }
 
+    fn start_tcp_connect_worker(&mut self) -> Result<(), String> {
+        if self.conn.tcp_connect_in_progress {
+            return Err("TCP connect already in progress".into());
+        }
+
+        let host = self.conn.tcp.host.clone();
+        let port = self.conn.tcp.port;
+        let is_server = self.conn.tcp.is_server;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.conn.tcp_connect_rx = Some(rx);
+        self.conn.tcp_connect_in_progress = true;
+        self.conn.tcp.status = ConnectionStatus::Connecting;
+
+        thread::spawn(move || {
+            let mut svc = TcpService::new();
+            svc.host = host;
+            svc.port = port;
+            svc.is_server = is_server;
+            let result = if is_server {
+                svc.start_server()
+            } else {
+                svc.connect_client()
+            };
+            let result = result
+                .map(|()| svc)
+                .map_err(|e| format!("TCP connect failed: {e}"));
+            let _ = tx.send(result);
+        });
+
+        Ok(())
+    }
+
     pub fn disconnect_active(&mut self) {
         self.conn.reconnect_armed = false;
         self.conn.reconnect_paused_by_user = true;
         self.conn.clear_reconnect_schedule();
+        self.conn.last_rx_instant = None;
         self.conn.serial_connect_in_progress = false;
         self.conn.serial_connect_rx = None;
+        self.conn.tcp_connect_in_progress = false;
+        self.conn.tcp_connect_rx = None;
         match self.conn.active_conn {
             ConnectionType::Serial | ConnectionType::Usb | ConnectionType::ModbusRtu => {
                 self.conn.serial.disconnect()
@@ -1853,46 +1915,49 @@ impl AppState {
         // Collect raw data from all connected interfaces for packet parsing
         let mut all_raw: Vec<u8> = Vec::new();
 
-        if self.conn.serial.is_connected() {
-            let raw = self.conn.serial.try_read_raw();
-            if !raw.is_empty() {
-                self.conn.last_rx_instant = Some(now);
-                self.error_burst_count = 0; // Successful RX clears burst state
-                self.add_log(LogDirection::Rx, &raw, "Serial");
-                self.conn.serial.push_rx_data(&raw);
-                all_raw.extend_from_slice(&raw);
-            }
+        // Drain all services unconditionally: `try_read_raw` also observes a
+        // worker-thread I/O failure that flips `is_connected()` to false.
+        let serial_raw = self.conn.serial.try_read_raw();
+        if self.conn.serial.is_connected() && !serial_raw.is_empty() {
+            self.conn.last_rx_instant = Some(now);
+            self.error_burst_count = 0; // Successful RX clears burst state
+            self.add_log(LogDirection::Rx, &serial_raw, "Serial");
+            self.conn.serial.push_rx_data(&serial_raw);
+            all_raw.extend_from_slice(&serial_raw);
         }
 
-        if self.conn.tcp.is_connected() {
-            let data = self.conn.tcp.try_read_raw();
-            if !data.is_empty() {
-                self.conn.last_rx_instant = Some(now);
-                self.error_burst_count = 0;
-                self.add_log(LogDirection::Rx, &data, "TCP");
-                all_raw.extend_from_slice(&data);
-            }
+        let tcp_data = self.conn.tcp.try_read_raw();
+        if self.conn.tcp.is_connected() && !tcp_data.is_empty() {
+            self.conn.last_rx_instant = Some(now);
+            self.error_burst_count = 0;
+            self.add_log(LogDirection::Rx, &tcp_data, "TCP");
+            all_raw.extend_from_slice(&tcp_data);
         }
 
-        if self.conn.udp.is_connected() {
-            let data = self.conn.udp.try_read_raw();
-            if !data.is_empty() {
-                self.conn.last_rx_instant = Some(now);
-                self.error_burst_count = 0;
-                self.add_log(LogDirection::Rx, &data, "UDP");
-                all_raw.extend_from_slice(&data);
-            }
+        if self.conn.active_conn == ConnectionType::ModbusRtu && !serial_raw.is_empty() {
+            self.process_modbus_response(&serial_raw, false);
+        }
+        if self.conn.active_conn == ConnectionType::ModbusTcp && !tcp_data.is_empty() {
+            self.process_modbus_response(&tcp_data, true);
+        }
+
+        let udp_data = self.conn.udp.try_read_raw();
+        if self.conn.udp.is_connected() && !udp_data.is_empty() {
+            self.conn.last_rx_instant = Some(now);
+            self.error_burst_count = 0;
+            self.add_log(LogDirection::Rx, &udp_data, "UDP");
+            all_raw.extend_from_slice(&udp_data);
         }
 
         // Try to parse raw data with registered packet templates
         if !all_raw.is_empty() && !self.protocol.packet_templates.is_empty() {
-            // Ensure parser templates are in sync
-            if self.protocol.packet_parser.template_count() != self.protocol.packet_templates.len()
-            {
-                self.protocol.sync_packet_parser();
-            }
+            // Templates can be edited in place (same count), so rebuild from
+            // the current UI state rather than only comparing counts.
+            self.protocol.sync_packet_parser();
             if let Some(parsed) = self.protocol.packet_parser.try_parse(&all_raw) {
-                self.feed_parsed_to_channels(&parsed);
+                if parsed.checksum_ok {
+                    self.feed_parsed_to_channels(&parsed);
+                }
                 self.protocol.parsed_packets.push(parsed);
                 Self::trim_vec(&mut self.protocol.parsed_packets, 200);
             }
@@ -1910,6 +1975,7 @@ impl AppState {
                     }
                 }
                 self.control.current_state = s.clone();
+                self.feed_robot_state_to_channels(&s);
                 self.control.state_history.push(s);
                 Self::trim_vec(
                     &mut self.control.state_history,
@@ -1918,14 +1984,12 @@ impl AppState {
             }
         }
 
-        self.sync_mcp_state();
         self.resource_status_dirty = true;
         self.refresh_resource_status();
     }
     fn add_log(&mut self, dir: LogDirection, data: &[u8], channel: &str) {
-        let msg = String::from_utf8_lossy(data);
         self.log
-            .add_log_with_display_mode(dir, &msg, self.ui.display_mode, channel);
+            .add_log_bytes(dir, data, self.ui.display_mode, channel);
         self.append_log(&LogEntry {
             timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
             direction: dir,
@@ -2133,6 +2197,13 @@ impl AppState {
         let kp = self.control.nn_suggested_kp;
         let ki = self.control.nn_suggested_ki;
         let kd = self.control.nn_suggested_kd;
+        if ![kp, ki, kd]
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1_000_000.0).contains(v))
+        {
+            self.report_error("Refusing non-finite or out-of-range PID suggestion");
+            return;
+        }
         let pid = self.control.pid_mut();
         pid.kp = kp;
         pid.ki = ki;
@@ -2338,6 +2409,7 @@ impl AppState {
                     match result {
                         Ok(serial) => {
                             self.conn.serial = serial;
+                            self.conn.last_rx_instant = Some(Instant::now());
                             self.conn.reconnect_attempts = 0; // Reset backoff on success
                             self.error_burst_count = 0; // Reset burst counter on success
                             self.arm_auto_reconnect();
@@ -2361,6 +2433,41 @@ impl AppState {
                     self.conn.serial_connect_in_progress = false;
                     self.conn.serial.status = ConnectionStatus::Error;
                     self.report_error("Serial connect worker disconnected unexpectedly");
+                }
+            }
+        }
+
+        if let Some(rx) = self.conn.tcp_connect_rx.take() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.conn.tcp_connect_in_progress = false;
+                    match result {
+                        Ok(tcp) => {
+                            self.conn.tcp = tcp;
+                            self.conn.last_rx_instant = Some(Instant::now());
+                            self.conn.reconnect_attempts = 0;
+                            self.error_burst_count = 0;
+                            self.arm_auto_reconnect();
+                            info!(target: "connection", connection = %self.conn.active_conn, "connect_success");
+                            self.add_info_log(&format!("Connected: {}", self.conn.active_conn));
+                        }
+                        Err(e) => {
+                            self.conn.tcp.status = ConnectionStatus::Error;
+                            self.metrics.connect_failures += 1;
+                            self.report_error(format!(
+                                "Connect failed ({}): {}",
+                                self.conn.active_conn, e
+                            ));
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {
+                    self.conn.tcp_connect_rx = Some(rx);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.conn.tcp_connect_in_progress = false;
+                    self.conn.tcp.status = ConnectionStatus::Error;
+                    self.report_error("TCP connect worker disconnected unexpectedly");
                 }
             }
         }
@@ -2417,21 +2524,39 @@ impl AppState {
             }
         }
 
-        // IEC 61784: Detect stale connections (half-open TCP, dead serial).
-        // If connected but no RX for >10s, auto-disconnect and log warning.
-        const STALE_RX_TIMEOUT: Duration = Duration::from_secs(10);
-        if self.is_any_connected() {
+        if let Some(rx) = self.external.update_result_rx.take() {
+            match rx.try_recv() {
+                Ok(result) => self.apply_update_result(result),
+                Err(TryRecvError::Empty) => {
+                    self.external.update_result_rx = Some(rx);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.report_error("Update-check worker disconnected unexpectedly");
+                }
+            }
+        }
+
+        // TCP-only stale-link watchdog. Serial unplugs are reported by the
+        // worker itself, and a quiet UDP link is not evidence of a dead peer.
+        const STALE_RX_TIMEOUT: Duration = Duration::from_secs(60);
+        let tcp_watchdog = matches!(
+            self.conn.active_conn,
+            ConnectionType::Tcp | ConnectionType::ModbusTcp
+        );
+        if tcp_watchdog && self.is_any_connected() {
             if let Some(last_rx) = self.conn.last_rx_instant {
                 if last_rx.elapsed() > STALE_RX_TIMEOUT {
                     warn!(
-                        "Connection watchdog: no RX for >{:.0}s, disconnecting stale link",
+                        "Connection watchdog: no RX for >{:.0}s, disconnecting stale TCP link",
                         STALE_RX_TIMEOUT.as_secs_f32()
                     );
                     self.add_info_log(&format!(
-                        "Watchdog: no data received for >{}s — auto-disconnecting stale connection",
+                        "Watchdog: no data received for >{}s — auto-disconnecting stale TCP connection",
                         STALE_RX_TIMEOUT.as_secs()
                     ));
                     self.disconnect_active();
+                    // Watchdog disconnect is not a user request: keep auto-reconnect eligible.
+                    self.conn.reconnect_paused_by_user = false;
                     if self.ui.auto_reconnect_enabled {
                         self.arm_auto_reconnect();
                     }
@@ -2444,76 +2569,8 @@ impl AppState {
         self.refresh_resource_status();
     }
 
-    pub fn start_mcp_server(&mut self) {
-        let state = self.external.mcp_shared_state.clone();
-
-        // 在 tokio 运行时中启动 MCP 服务器
-        let handle = tokio::spawn(async move {
-            if let Err(e) = mcp_server::start_mcp_server(state).await {
-                tracing::error!("MCP server error: {:?}", e);
-            }
-        });
-
-        self.external.mcp_server_handle = Some(handle);
-        self.ui.mcp_running = true;
-        self.metrics.mcp_startups += 1;
-        self.status_message = "MCP server started".into();
-    }
-
-    pub fn stop_mcp_server(&mut self) {
-        if let Some(handle) = self.external.mcp_server_handle.take() {
-            handle.abort();
-        }
-        self.ui.mcp_running = false;
-        self.status_message = "MCP server stopped".into();
-    }
-
-    pub fn toggle_mcp_server(&mut self) {
-        if self.ui.mcp_running {
-            self.stop_mcp_server();
-        } else {
-            self.start_mcp_server();
-        }
-    }
-
     pub fn reset_counters(&mut self) {
         self.conn.reset_counters();
-    }
-
-    pub fn sync_mcp_state(&mut self) {
-        // 使用 try_lock 避免阻塞 GUI 线程
-        let mut s = match self.external.mcp_shared_state.try_lock() {
-            Ok(s) => s,
-            Err(_) => return, // 如果锁被占用，跳过本次同步
-        };
-
-        // 同步 PID 参数
-        let pid = self.control.pid();
-        s.kp = pid.kp;
-        s.ki = pid.ki;
-        s.kd = pid.kd;
-        s.setpoint = pid.setpoint;
-
-        // 同步当前状态
-        s.current_state = self.control.current_state.clone();
-
-        // 同步状态历史（最近 500 条）
-        let history = &self.control.state_history;
-        let start = if history.len() > 500 {
-            history.len() - 500
-        } else {
-            0
-        };
-        s.state_history = history[start..].to_vec();
-
-        // 同步解析的数据包（最近 200 条）
-        // ... 类似逻辑
-
-        // 同步 AI 建议参数
-        s.suggested_kp = self.control.nn_suggested_kp;
-        s.suggested_ki = self.control.nn_suggested_ki;
-        s.suggested_kd = self.control.nn_suggested_kd;
-        s.status = self.status_message.clone();
     }
 
     // Chart data
@@ -2527,7 +2584,7 @@ mod tests {
     };
     use std::fs;
     use std::io::Write;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     fn unique_temp_file(name: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now()
@@ -2565,7 +2622,6 @@ mod tests {
         let mut s1 = AppState::new();
         s1.ui.tcp_host = "192.168.1.10".into();
         s1.ui.tcp_port_text = "12345".into();
-        s1.ui.mcp_token_text = "token-abc".into();
         s1.conn.active_conn = crate::models::ConnectionType::Tcp;
         s1.save_user_preferences_to_path(&path);
 
@@ -2574,7 +2630,6 @@ mod tests {
 
         assert_eq!(s2.ui.tcp_host, "192.168.1.10");
         assert_eq!(s2.ui.tcp_port_text, "12345");
-        assert_eq!(s2.ui.mcp_token_text, "token-abc");
         assert_eq!(s2.conn.active_conn, crate::models::ConnectionType::Tcp);
 
         let _ = fs::remove_file(path);
@@ -2655,6 +2710,23 @@ mod tests {
     }
 
     #[test]
+    fn test_connected_maintenance_keeps_auto_reconnect_armed() {
+        let mut s = AppState::new();
+        s.conn.active_conn = crate::models::ConnectionType::Tcp;
+        s.conn.tcp.status = crate::models::ConnectionStatus::Connected;
+        s.ui.auto_reconnect_enabled = true;
+        s.conn.arm_auto_reconnect();
+        s.conn.reconnect_attempts = 4;
+        s.conn.next_reconnect_at = Some(Instant::now());
+
+        s.maintain_connection();
+
+        assert!(s.conn.reconnect_armed());
+        assert_eq!(s.conn.reconnect_attempts, 0);
+        assert!(s.conn.next_reconnect_at.is_none());
+    }
+
+    #[test]
     fn test_connect_disconnect_can_channel() {
         let mut s = AppState::new();
         s.conn.active_conn = crate::models::ConnectionType::CanFd;
@@ -2670,21 +2742,6 @@ mod tests {
             s.active_status(),
             crate::models::ConnectionStatus::Disconnected
         );
-    }
-
-    #[test]
-    fn test_mcp_system_check_when_running_uses_running_state() {
-        let mut s = AppState::new();
-        s.ui.mcp_port_text = "3000".into();
-        s.ui.mcp_running = true;
-        s.run_system_check();
-        let check = s
-            .system_checks
-            .iter()
-            .find(|c| c.name == "MCP port available")
-            .expect("MCP check exists");
-        assert!(check.ok);
-        assert!(check.detail.contains("running"));
     }
 
     #[test]
@@ -2813,7 +2870,7 @@ mod tests {
         let bytes = vec![b'x'; (LOG_FILE_MAX_BYTES as usize) + 1];
         f.write_all(&bytes).unwrap();
 
-        AppState::rotate_log_if_needed(&path);
+        AppState::rotate_log_if_needed(&path).expect("log rotation");
 
         let mut backup = path.clone();
         backup.set_extension("log.1");

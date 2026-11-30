@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 // 可视化类型
 
@@ -181,27 +182,17 @@ const MAX_DATA_POINTS: usize = 2000;
 
 #[derive(Debug, Clone)]
 pub struct TimeSeriesBuffer {
-    pub data: Vec<f64>,
+    pub data: VecDeque<f64>,
     pub max_points: usize,
     pub dropped_points: u64,
-    // Incremental statistics — maintained O(1) per push, recalculated from
-    // scratch only on drain (amortized O(1)).
-    cached_sum: f64,
-    cached_sum_sq: f64,
-    cached_min: f64,
-    cached_max: f64,
 }
 
 impl Default for TimeSeriesBuffer {
     fn default() -> Self {
         Self {
-            data: Vec::with_capacity(256),
+            data: VecDeque::with_capacity(256),
             max_points: MAX_DATA_POINTS,
             dropped_points: 0,
-            cached_sum: 0.0,
-            cached_sum_sq: 0.0,
-            cached_min: f64::INFINITY,
-            cached_max: f64::NEG_INFINITY,
         }
     }
 }
@@ -209,14 +200,13 @@ impl Default for TimeSeriesBuffer {
 impl TimeSeriesBuffer {
     pub fn set_max_points(&mut self, max_points: usize) -> usize {
         self.max_points = max_points.max(32);
-        if self.data.len() > self.max_points {
-            let overflow = self.data.len() - self.max_points;
-            self.data.drain(..overflow);
-            self.dropped_points += overflow as u64;
-            self.recalc_stats();
-            return overflow;
+        let mut overflow = 0usize;
+        while self.data.len() > self.max_points {
+            self.data.pop_front();
+            overflow += 1;
         }
-        0
+        self.dropped_points += overflow as u64;
+        overflow
     }
 
     pub fn push(&mut self, value: f64) {
@@ -224,44 +214,39 @@ impl TimeSeriesBuffer {
     }
 
     pub fn push_with_overflow(&mut self, value: f64) -> usize {
-        self.data.push(value);
-        // O(1) incremental update
-        self.cached_sum += value;
-        self.cached_sum_sq += value * value;
-        if value < self.cached_min {
-            self.cached_min = value;
-        }
-        if value > self.cached_max {
-            self.cached_max = value;
-        }
-
+        self.data.push_back(value);
         if self.data.len() > self.max_points {
-            let overflow = self.data.len() - self.max_points;
-            self.data.drain(..overflow);
-            self.dropped_points += overflow as u64;
-            // Drain invalidates incremental stats — recalculate from remaining data.
-            self.recalc_stats();
-            return overflow;
+            self.data.pop_front();
+            self.dropped_points += 1;
+            return 1;
         }
         0
     }
 
     pub fn clear(&mut self) {
         self.data.clear();
-        self.cached_sum = 0.0;
-        self.cached_sum_sq = 0.0;
-        self.cached_min = f64::INFINITY;
-        self.cached_max = f64::NEG_INFINITY;
     }
 
-    /// Recalculate incremental stats from scratch after a drain.
-    fn recalc_stats(&mut self) {
+    pub fn last_n(&self, n: usize) -> Vec<f64> {
+        let start = self.data.len().saturating_sub(n);
+        self.data.iter().skip(start).copied().collect()
+    }
+
+    pub fn as_plot_points(&self) -> Vec<[f64; 2]> {
+        let start = self.data.len().saturating_sub(200);
+        self.data
+            .iter()
+            .skip(start)
+            .enumerate()
+            .map(|(i, &v)| [i as f64, v])
+            .collect()
+    }
+
+    /// Compute statistics on demand. Push stays O(1); a stats query is O(n)
+    /// and the chart renderer only asks for the visible series.
+    pub fn statistics(&self) -> DataStatistics {
         if self.data.is_empty() {
-            self.cached_sum = 0.0;
-            self.cached_sum_sq = 0.0;
-            self.cached_min = f64::INFINITY;
-            self.cached_max = f64::NEG_INFINITY;
-            return;
+            return DataStatistics::default();
         }
         let mut sum = 0.0f64;
         let mut sum_sq = 0.0f64;
@@ -270,51 +255,19 @@ impl TimeSeriesBuffer {
         for &v in &self.data {
             sum += v;
             sum_sq += v * v;
-            if v < min {
-                min = v;
-            }
-            if v > max {
-                max = v;
-            }
-        }
-        self.cached_sum = sum;
-        self.cached_sum_sq = sum_sq;
-        self.cached_min = min;
-        self.cached_max = max;
-    }
-
-    pub fn last_n(&self, n: usize) -> &[f64] {
-        let start = self.data.len().saturating_sub(n);
-        &self.data[start..]
-    }
-
-    pub fn as_plot_points(&self) -> Vec<[f64; 2]> {
-        let start = self.data.len().saturating_sub(200);
-        self.data[start..]
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| [i as f64, v])
-            .collect()
-    }
-
-    /// Compute statistics using cached incremental values — O(1).
-    pub fn statistics(&self) -> DataStatistics {
-        if self.data.is_empty() {
-            return DataStatistics::default();
+            min = min.min(v);
+            max = max.max(v);
         }
         let n = self.data.len() as f64;
-        let mean = self.cached_sum / n;
-        let variance = (self.cached_sum_sq / n) - mean * mean;
-        // Clamp to handle floating-point rounding that could make variance < 0
-        let std_dev = variance.max(0.0).sqrt();
-        let last = *self.data.last().unwrap_or(&0.0);
-
+        let mean = sum / n;
+        let mean_squared = mean * mean;
+        let variance = (sum_sq / n) - mean_squared;
         DataStatistics {
-            min: self.cached_min,
-            max: self.cached_max,
+            min,
+            max,
             mean,
-            std_dev,
-            last,
+            std_dev: variance.max(0.0).sqrt(),
+            last: self.data.back().copied().unwrap_or_default(),
             count: self.data.len(),
         }
     }
@@ -415,10 +368,9 @@ mod tests {
     #[test]
     fn test_time_series_buffer_overflow() {
         let mut buf = TimeSeriesBuffer {
-            data: Vec::new(),
+            data: VecDeque::new(),
             max_points: 5,
             dropped_points: 0,
-            ..Default::default()
         };
         for i in 0..10 {
             buf.push(i as f64);
@@ -431,10 +383,9 @@ mod tests {
     #[test]
     fn test_time_series_push_with_overflow_returns_dropped() {
         let mut buf = TimeSeriesBuffer {
-            data: Vec::new(),
+            data: VecDeque::new(),
             max_points: 3,
             dropped_points: 0,
-            ..Default::default()
         };
         assert_eq!(buf.push_with_overflow(1.0), 0);
         assert_eq!(buf.push_with_overflow(2.0), 0);
@@ -460,7 +411,7 @@ mod tests {
             buf.push(i as f64);
         }
         let last3 = buf.last_n(3);
-        assert_eq!(last3, &[7.0, 8.0, 9.0]);
+        assert_eq!(last3, vec![7.0, 8.0, 9.0]);
     }
 
     #[test]

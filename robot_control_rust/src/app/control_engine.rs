@@ -59,7 +59,7 @@ impl ControlEngine {
             current_state: RobotState::default(),
             state_history: Vec::new(),
             is_running: false,
-            presets: Vec::new(),
+            presets: Preset::defaults(),
             topology: TopologyConfig::default(),
             builtin_topologies: TopologyConfig::builtin_list(),
             nn: NeuralNetwork::pid_tuner(),
@@ -127,10 +127,15 @@ impl ControlEngine {
 
     pub fn toggle_running(&mut self) {
         self.is_running = !self.is_running;
+        if self.is_running {
+            self.current_state.emergency_stop = false;
+        }
     }
 
     pub fn emergency_stop(&mut self) {
         self.is_running = false;
+        self.current_state.emergency_stop = true;
+        self.current_state.pid_output = 0.0;
         self.set_setpoint(0.0);
         self.reset_active();
     }
@@ -594,7 +599,7 @@ mod tests {
     #[test]
     fn test_defaults() {
         let engine = ControlEngine::new();
-        assert!(engine.presets.is_empty());
+        assert_eq!(engine.presets.len(), Preset::defaults().len());
         assert_eq!(engine.nn_suggested_kp, 0.0);
         assert_eq!(engine.nn_suggested_ki, 0.0);
         assert_eq!(engine.nn_suggested_kd, 0.0);

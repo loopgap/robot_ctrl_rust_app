@@ -25,7 +25,7 @@ pub struct SuggestedParams {
 }
 
 /// LLM client wrapper.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LlmService {
     pub api_url: String,
     pub api_key: String,
@@ -202,15 +202,23 @@ Please provide optimized PID parameters. Respond ONLY with a JSON object:
         let suggested: SuggestedParams = serde_json::from_str(&json_str)
             .context(format!("Failed to parse suggestion from: {}", json_str))?;
 
-        // Basic sanity check.
-        if suggested.kp < 0.0 || suggested.ki < 0.0 || suggested.kd < 0.0 {
-            let e = anyhow!("LLM suggested negative parameters");
+        validate_suggested_params(&suggested)?;
+        Ok(suggested)
+    }
+}
+
+/// Reject values that can poison the control loop: NaN, infinities, negative
+/// gains and absurdly large magnitudes.
+fn validate_suggested_params(params: &SuggestedParams) -> Result<()> {
+    const MAX_GAIN: f64 = 1_000_000.0;
+    for (name, value) in [("kp", params.kp), ("ki", params.ki), ("kd", params.kd)] {
+        if !value.is_finite() || !(0.0..=MAX_GAIN).contains(&value) {
+            let e = anyhow!("LLM suggested invalid {name}: {value}");
             error!("LLM request failed: {}", e);
             return Err(e);
         }
-
-        Ok(suggested)
     }
+    Ok(())
 }
 
 /// Extract a JSON object from plain text or markdown snippets.
@@ -451,6 +459,24 @@ mod tests {
         };
         let p2 = p.clone();
         assert_eq!(p.kp, p2.kp);
+    }
+
+    #[test]
+    fn suggested_params_reject_nan_and_infinite_gains() {
+        for (kp, ki, kd) in [
+            (f64::NAN, 0.1, 0.01),
+            (1.0, f64::INFINITY, 0.01),
+            (1.0, 0.1, -0.01),
+            (1.0, 0.1, 1.0e9),
+        ] {
+            let params = SuggestedParams {
+                kp,
+                ki,
+                kd,
+                reasoning: String::new(),
+            };
+            assert!(validate_suggested_params(&params).is_err());
+        }
     }
 
     #[test]

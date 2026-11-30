@@ -16,6 +16,17 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     page_header(ui, "CAN 多协议工具 / Multi-Protocol CAN Tools", "canopen");
 
     settings_card(ui, |ui| {
+        ui.label(
+            RichText::new(if state.lang() == Language::Chinese {
+                "软件仿真模式：CAN/CAN FD 帧只写入本地帧记录器与日志，不驱动物理 CAN 控制器。"
+            } else {
+                "Software simulation: CAN/CAN FD frames are recorded locally and logged; no physical CAN controller is driven."
+            })
+            .color(theme.status_warn),
+        );
+    });
+
+    settings_card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("协议 / Protocol").strong().size(13.0));
             let protos = CanProtocolType::all();

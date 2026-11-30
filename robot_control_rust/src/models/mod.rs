@@ -25,9 +25,7 @@ pub use bang_bang::BangBangController;
 pub use canopen::PdoConfig;
 pub use cascade_pid::CascadePidController;
 pub use chassis_kinematics::ChassisCodeExamples;
-pub use connection::{
-    CanConfig, ConnectionStatus, ConnectionType, SerialConfig, UsbConfig, UsbProtocol, UsbSpeed,
-};
+pub use connection::{CanConfig, ConnectionStatus, ConnectionType, SerialConfig};
 pub use control_algorithm::{ControlAlgorithm, ControlAlgorithmType, DualFeedbackControl};
 pub use data_channel::{DataChannel, DataSource, TimeSeriesBuffer, VizType};
 pub use fuzzy_pid::FuzzyPidController;

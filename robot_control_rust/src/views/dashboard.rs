@@ -419,7 +419,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 });
             if refresh_btn.clicked() {
                 state.refresh_ports();
-                state.status_message = Tr::found_ports(state.conn.available_ports.len(), lang);
             }
 
             let update_text = if state.update_available {
@@ -435,8 +434,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     "Check for software updates or open the update page"
                 });
             if update_btn.clicked() {
-                let url = state.trigger_update_check();
-                ui.ctx().open_url(egui::OpenUrl { url, new_tab: true });
+                if state.update_available && !state.update_notes_url.is_empty() {
+                    let url = state.update_notes_url.clone();
+                    ui.ctx().open_url(egui::OpenUrl { url, new_tab: true });
+                } else {
+                    state.trigger_update_check();
+                }
             }
         });
     });
@@ -640,7 +643,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         )
         .default_open(true)
         .show(ui, |ui| {
-            let (mcp_req, mcp_unauth) = state.mcp_metrics_snapshot();
             egui::Grid::new("runtime_metrics_grid")
                 .num_columns(2)
                 .spacing([28.0, 8.0])
@@ -721,54 +723,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                             "LLM 请求失败的次数（网络错误、超时等）"
                         } else {
                             "Number of failed LLM requests (network error, timeout, etc.)"
-                        },
-                        &theme,
-                    );
-                    ui.end_row();
-                    stat_row_with_tooltip(
-                        ui,
-                        if lang == Language::Chinese {
-                            "MCP 启动次数"
-                        } else {
-                            "MCP Startups"
-                        },
-                        &state.metrics.mcp_startups.to_string(),
-                        if lang == Language::Chinese {
-                            "MCP 服务器被启动的次数"
-                        } else {
-                            "Number of times the MCP server has been started"
-                        },
-                        &theme,
-                    );
-                    ui.end_row();
-                    stat_row_with_tooltip(
-                        ui,
-                        if lang == Language::Chinese {
-                            "MCP 请求数"
-                        } else {
-                            "MCP Requests"
-                        },
-                        &mcp_req.to_string(),
-                        if lang == Language::Chinese {
-                            "MCP 服务器接收到的请求总数"
-                        } else {
-                            "Total requests received by the MCP server"
-                        },
-                        &theme,
-                    );
-                    ui.end_row();
-                    stat_row_with_tooltip(
-                        ui,
-                        if lang == Language::Chinese {
-                            "MCP 未授权次数"
-                        } else {
-                            "MCP Unauthorized"
-                        },
-                        &mcp_unauth.to_string(),
-                        if lang == Language::Chinese {
-                            "因认证失败被拒绝的 MCP 请求次数"
-                        } else {
-                            "Number of MCP requests rejected due to auth failure"
                         },
                         &theme,
                     );

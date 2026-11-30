@@ -1132,14 +1132,13 @@ impl RobotControlApp {
         });
 
         ui.menu_button(Tr::menu_tools(lang), |ui| {
-            if ui.button(Tr::menu_mcp_server(lang)).clicked() {
-                self.state.toggle_mcp_server();
-                ui.close_menu();
-            }
-
             if ui.button(Tr::menu_check_updates(lang)).clicked() {
-                let url = self.state.trigger_update_check();
-                ctx.open_url(egui::OpenUrl { url, new_tab: true });
+                if self.state.update_available && !self.state.update_notes_url.is_empty() {
+                    let url = self.state.update_notes_url.clone();
+                    ctx.open_url(egui::OpenUrl { url, new_tab: true });
+                } else {
+                    self.state.trigger_update_check();
+                }
                 ui.close_menu();
             }
         });
@@ -1231,6 +1230,9 @@ impl RobotControlApp {
                         .changed()
                     {
                         self.state.rebuild_theme();
+                        // Force egui's standard Visuals to be rebuilt too;
+                        // otherwise only self-painted widgets update.
+                        self.applied_dark_mode = None;
                     }
                     ui.checkbox(&mut self.state.ui.sidebar_expanded, Tr::prefs_sidebar(lang));
                     ui.checkbox(&mut self.state.ui.auto_scroll, Tr::auto_scroll(lang));
@@ -1722,9 +1724,6 @@ impl eframe::App for RobotControlApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.state.ui.mcp_running {
-            self.state.stop_mcp_server();
-        }
         self.state.disconnect_active();
         self.state.flush_pending_logs();
         self.state.save_user_preferences();
@@ -1840,10 +1839,6 @@ fn check_linux_env() {
 }
 
 fn main() -> eframe::Result<()> {
-    // 初始化 tokio 运行时（用于 MCP 服务器）
-    let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
-    let _guard = rt.enter();
-
     #[cfg(target_os = "linux")]
     check_linux_env();
 

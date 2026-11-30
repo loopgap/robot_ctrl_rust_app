@@ -68,8 +68,10 @@ mod tests {
 
     #[test]
     fn test_channel_buffer_max_points() {
-        let mut buf = crate::models::TimeSeriesBuffer::default();
-        buf.max_points = 3;
+        let mut buf = crate::models::TimeSeriesBuffer {
+            max_points: 3,
+            ..Default::default()
+        };
         buf.push(1.0);
         buf.push(2.0);
         buf.push(3.0);

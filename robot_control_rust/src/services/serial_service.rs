@@ -18,6 +18,10 @@ const PACKET_TAIL: u8 = 0x55;
 /// Protects against unbounded memory growth from noise / baud-rate mismatch.
 const RX_BUFFER_MAX: usize = 64 * 1024; // 64 KiB
 
+/// Bound on queued TX writes from the UI thread. When the device stalls,
+/// send_data returns an error instead of growing memory without limit.
+const MAIN_TO_WORKER_BOUND: usize = 1024;
+
 /// Maximum allowed payload length in a single packet.
 /// Frames with `length` field above this are discarded immediately.
 const PACKET_PAYLOAD_MAX: usize = 200;
@@ -41,7 +45,7 @@ pub struct SerialService {
     rx_scratch: Vec<u8>,
 
     // Communication with the background thread
-    tx: Option<mpsc::Sender<Vec<u8>>>,
+    tx: Option<mpsc::SyncSender<Vec<u8>>>,
     rx: Option<mpsc::Receiver<Vec<u8>>>,
     stop_flag: Arc<AtomicBool>,
     /// Set to true by the worker thread when it exits due to an I/O error.
@@ -166,7 +170,7 @@ impl SerialService {
             }
         };
 
-        let (tx_to_thread, rx_from_main) = mpsc::channel::<Vec<u8>>();
+        let (tx_to_thread, rx_from_main) = mpsc::sync_channel::<Vec<u8>>(MAIN_TO_WORKER_BOUND);
         // Bounded channel (64 slots) for worker→main data transfer.
         // Prevents unbounded memory growth if the UI thread falls behind
         // (industrial: protects against data burst under high baud rate).
@@ -448,13 +452,19 @@ impl SerialService {
             ));
         }
         if let Some(tx) = &self.tx {
-            match tx.send(data.to_vec()) {
-                Ok(_) => {
+            match tx.try_send(data.to_vec()) {
+                Ok(()) => {
                     self.bytes_sent += data.len() as u64;
                     self.last_comm = Local::now().format("%H:%M:%S%.3f").to_string();
                     Ok(())
                 }
-                Err(_) => {
+                Err(mpsc::TrySendError::Full(_)) => {
+                    self.error_count += 1;
+                    Err(anyhow::anyhow!(
+                        "Serial send queue full (device not draining)"
+                    ))
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
                     // Channel disconnected means the worker thread exited.
                     self.status = ConnectionStatus::Error;
                     self.error_count += 1;

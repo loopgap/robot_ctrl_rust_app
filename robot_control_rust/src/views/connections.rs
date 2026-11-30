@@ -1,5 +1,5 @@
 use crate::app::AppState;
-use crate::i18n::Tr;
+use crate::i18n::{Language, Tr};
 use crate::models::*;
 use crate::services::ConnectionProvider;
 use crate::views::ui_kit::{page_header, settings_card};
@@ -52,45 +52,17 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         );
         ui.add_space(8.0);
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-            ui.label(Tr::port_label(lang));
-            ui.add(egui::TextEdit::singleline(&mut state.ui.mcp_port_text).desired_width(100.0));
-            ui.label(Tr::token_label(lang));
-            ui.add(
-                egui::TextEdit::singleline(&mut state.ui.mcp_token_text)
-                    .password(true)
-                    .desired_width(170.0),
-            );
+        ui.label(RichText::new(if lang == Language::Chinese {
+            "MCP 是独立的 robot_control_mcp --stdio 可执行文件，不是网络监听服务。旧版端口/Token 输入框已移除。"
+        } else {
+            "MCP is a separate robot_control_mcp --stdio executable, not a network listener. The legacy port/token fields were removed."
+        }));
 
-            if state.ui.mcp_running {
-                if ui
-                    .button(RichText::new(Tr::stop_mcp(lang)).color(theme.status_error))
-                    .clicked()
-                {
-                    state.stop_mcp_server();
-                }
-                ui.horizontal(|ui| {
-                    ui.colored_label(theme.status_ok, "●");
-                    ui.label(
-                        RichText::new(Tr::running_label(lang))
-                            .color(theme.status_ok)
-                            .strong(),
-                    );
-                });
-            } else {
-                if ui
-                    .button(RichText::new(Tr::start_mcp(lang)).color(theme.status_ok))
-                    .clicked()
-                {
-                    state.start_mcp_server();
-                }
-                ui.horizontal(|ui| {
-                    ui.colored_label(theme.disconnected_color, "○");
-                    ui.label(RichText::new(Tr::stopped_label(lang)).color(theme.text_muted));
-                });
-            }
-        });
+        ui.label(
+            RichText::new("cargo build -p robot_control_rust --bin robot_control_mcp")
+                .monospace()
+                .color(theme.text_secondary),
+        );
     });
 
     ui.add_space(10.0);
@@ -145,10 +117,20 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             }
 
             ui.separator();
-            ui.checkbox(
-                &mut state.ui.auto_reconnect_enabled,
-                Tr::reconnect_after_drop(lang),
-            );
+            if ui
+                .checkbox(
+                    &mut state.ui.auto_reconnect_enabled,
+                    Tr::reconnect_after_drop(lang),
+                )
+                .changed()
+            {
+                if state.ui.auto_reconnect_enabled {
+                    state.conn.resume_auto_reconnect();
+                    state.conn.arm_auto_reconnect();
+                } else {
+                    state.conn.clear_reconnect_schedule();
+                }
+            }
             ui.label(Tr::interval_ms_label(lang));
             ui.add(
                 egui::DragValue::new(&mut state.ui.auto_reconnect_interval_ms)
@@ -255,11 +237,15 @@ fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
         || state.conn.active_conn == ConnectionType::ModbusRtu)
         && state.conn.available_ports.is_empty()
     {
-        ui.label(
-            RichText::new("Scanning for ports...")
-                .small()
-                .color(Color32::GRAY),
-        );
+        let message = if state.conn.port_scan_in_progress {
+            match lang {
+                crate::i18n::Language::Chinese => "正在扫描串口...",
+                crate::i18n::Language::English => "Scanning for ports...",
+            }
+        } else {
+            Tr::no_ports_found(lang)
+        };
+        ui.label(RichText::new(message).small().color(Color32::GRAY));
     }
 
     // 波特率
@@ -648,166 +634,44 @@ fn show_can_config(ui: &mut Ui, state: &mut AppState) {
 fn show_usb_config(ui: &mut Ui, state: &mut AppState) {
     let lang = state.lang();
     ui.label(RichText::new(Tr::usb_config(lang)).size(15.0).strong());
-    ui.add_space(10.0);
-
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(format!("{}:", Tr::usb_protocol_label(lang))).strong());
-        let protocols = UsbProtocol::all();
-        let selected = protocols
-            .get(state.ui.usb_protocol_idx)
-            .copied()
-            .unwrap_or(UsbProtocol::CdcAcm);
-        egui::ComboBox::from_id_salt("usb_protocol_combo")
-            .selected_text(format!("{}", selected))
-            .width(ui.available_width().clamp(180.0, 280.0))
-            .show_ui(ui, |ui| {
-                for (i, &proto) in protocols.iter().enumerate() {
-                    if ui
-                        .selectable_value(&mut state.ui.usb_protocol_idx, i, format!("{}", proto))
-                        .clicked()
-                    {
-                        state.conn.usb_config.protocol = proto;
-                    }
-                }
-            });
-    });
-
-    // 协议描述
-    let selected_proto = UsbProtocol::all()
-        .get(state.ui.usb_protocol_idx)
-        .copied()
-        .unwrap_or(UsbProtocol::CdcAcm);
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     ui.label(
-        RichText::new(format!(
-            "  {} (Class: 0x{:02X})",
-            selected_proto.description(),
-            selected_proto.class_code()
-        ))
+        RichText::new(match lang {
+            crate::i18n::Language::Chinese => {
+                "当前仅支持 USB CDC ACM；它复用串口通道。HID/MSC/Audio 等类尚未实现。"
+            }
+            crate::i18n::Language::English => {
+                "Only USB CDC ACM is supported; it uses the serial channel. HID/MSC/Audio are not implemented yet."
+            }
+        })
         .size(12.0)
-        .color(Color32::GRAY)
-        .italics(),
+        .color(Color32::GRAY),
     );
-
-    ui.add_space(10.0);
-
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(format!("{}:", Tr::usb_speed_label(lang)));
-        let speeds = UsbSpeed::all();
-        let spd = speeds
-            .get(state.ui.usb_speed_idx)
-            .copied()
-            .unwrap_or(UsbSpeed::FullSpeed);
-        egui::ComboBox::from_id_salt("usb_speed_combo")
-            .selected_text(format!("{}", spd))
-            .width(240.0)
+        ui.label(format!("{}:", Tr::port(lang)));
+        egui::ComboBox::from_id_salt("usb_cdc_port_combo")
+            .selected_text(if state.conn.serial.config.port_name.is_empty() {
+                Tr::select_port(lang)
+            } else {
+                &state.conn.serial.config.port_name
+            })
+            .width(220.0)
             .show_ui(ui, |ui| {
-                for (i, &speed) in speeds.iter().enumerate() {
-                    if ui
-                        .selectable_value(&mut state.ui.usb_speed_idx, i, format!("{}", speed))
-                        .clicked()
-                    {
-                        state.conn.usb_config.speed = speed;
-                    }
+                for port in &state.conn.available_ports {
+                    ui.selectable_value(
+                        &mut state.conn.serial.config.port_name,
+                        port.clone(),
+                        port,
+                    );
                 }
             });
+        if ui.button(Tr::refresh(lang)).clicked() {
+            state.refresh_ports();
+        }
     });
-
-    ui.add_space(10.0);
-
-    egui::Grid::new("usb_vid_pid_grid")
-        .num_columns(4)
-        .spacing([12.0, 6.0])
-        .show(ui, |ui| {
-            ui.label("VID:");
-            ui.add(
-                egui::TextEdit::singleline(&mut state.ui.usb_vid_text)
-                    .desired_width(80.0)
-                    .hint_text("0483"),
-            );
-            ui.label("PID:");
-            ui.add(
-                egui::TextEdit::singleline(&mut state.ui.usb_pid_text)
-                    .desired_width(80.0)
-                    .hint_text("5740"),
-            );
-            ui.end_row();
-        });
-
-    ui.add_space(10.0);
-
-    ui.collapsing(Tr::usb_endpoint_config(lang), |ui| {
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{}: 0x{:02X}",
-                Tr::usb_endpoint_in(lang),
-                state.conn.usb_config.endpoint_in
-            ));
-            ui.add_space(16.0);
-            ui.label(format!(
-                "{}: 0x{:02X}",
-                Tr::usb_endpoint_out(lang),
-                state.conn.usb_config.endpoint_out
-            ));
-        });
-        ui.add_space(4.0);
-        ui.label(format!(
-            "{}: {} bytes",
-            Tr::usb_max_packet_size(lang),
-            state.conn.usb_config.max_packet_size
-        ));
-        ui.label(format!(
-            "{}: {}",
-            Tr::usb_interface(lang),
-            state.conn.usb_config.interface_num
-        ));
-    });
-
-    ui.add_space(8.0);
-    let speeds = selected_proto.typical_speeds();
-    if !speeds.is_empty() {
-        ui.collapsing(Tr::usb_typical_speeds(lang), |ui| {
-            for &s in speeds {
-                ui.label(format!("- {}", s));
-            }
-        });
-    }
-
-    if selected_proto == UsbProtocol::CdcAcm {
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(Tr::usb_cdc_hint(lang))
-                .size(12.0)
-                .color(Color32::GRAY),
-        );
-        ui.add_space(4.0);
-        // 显示串口选择（CDC ACM 模式复用串口）
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{}:", Tr::port(lang)));
-            egui::ComboBox::from_id_salt("usb_cdc_port_combo")
-                .selected_text(if state.conn.serial.config.port_name.is_empty() {
-                    Tr::select_port(lang)
-                } else {
-                    &state.conn.serial.config.port_name
-                })
-                .width(220.0)
-                .show_ui(ui, |ui| {
-                    for port in &state.conn.available_ports {
-                        ui.selectable_value(
-                            &mut state.conn.serial.config.port_name,
-                            port.clone(),
-                            port,
-                        );
-                    }
-                });
-            if ui.button(Tr::refresh(lang)).clicked() {
-                state.refresh_ports();
-            }
-        });
-    }
 }
 
 fn show_modbus_rtu_config(ui: &mut Ui, state: &mut AppState) {

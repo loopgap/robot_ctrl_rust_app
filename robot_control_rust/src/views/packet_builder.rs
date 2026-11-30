@@ -611,7 +611,9 @@ fn do_parse(state: &mut AppState) {
     if let Some(parsed) = result {
         let lang = state.lang();
         state.status_message = Tr::parse_success(&parsed.template_name, parsed.fields.len(), lang);
-        state.feed_parsed_to_channels(&parsed);
+        if parsed.checksum_ok {
+            state.feed_parsed_to_channels(&parsed);
+        }
         state.protocol.parsed_packets.push(parsed);
         // Keep at most 200 parsed packets
         if state.protocol.parsed_packets.len() > 200 {

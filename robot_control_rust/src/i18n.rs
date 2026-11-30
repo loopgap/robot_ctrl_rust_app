@@ -349,19 +349,6 @@ impl Tr {
     tr!(can_auto_retransmit, "Auto Retransmit", "自动重传");
     tr!(can_error_reporting, "Error Reporting", "错误报告");
     tr!(usb_config, "USB Configuration", "USB 配置");
-    tr!(usb_protocol_label, "USB Protocol", "USB 协议");
-    tr!(usb_speed_label, "USB Speed", "USB 速度");
-    tr!(usb_endpoint_config, "Endpoint Configuration", "端点配置");
-    tr!(usb_endpoint_in, "Endpoint IN", "输入端点");
-    tr!(usb_endpoint_out, "Endpoint OUT", "输出端点");
-    tr!(usb_max_packet_size, "Max Packet Size", "最大包大小");
-    tr!(usb_interface, "Interface", "接口");
-    tr!(usb_typical_speeds, "Typical Speeds", "典型速度");
-    tr!(
-        usb_cdc_hint,
-        "CDC ACM devices use virtual COM port",
-        "CDC ACM 设备使用虚拟串口"
-    );
     tr!(builder_tab, "Builder", "构建器");
     tr!(parser_tab, "Parser", "解析器");
     tr!(parser_template, "Parse Template", "解析模板");
@@ -401,7 +388,6 @@ impl Tr {
     tr!(menu_ui_scale, "UI Scale", "界面缩放");
     tr!(menu_ui_scale_reset, "Reset to 150%", "重置为 150%");
     tr!(menu_language, "Language", "语言");
-    tr!(menu_mcp_server, "Toggle MCP Server", "切换 MCP 服务");
     tr!(menu_about, "About", "关于");
     tr!(menu_shortcuts, "Keyboard Shortcuts", "键盘快捷键");
     tr!(menu_docs, "Documentation", "文档");
@@ -454,10 +440,6 @@ impl Tr {
     tr!(settled_label, "Settled", "已稳定");
 
     tr!(mcp_server_label, "MCP Server", "MCP 服务器");
-    tr!(port_label, "Port:", "端口:");
-    tr!(token_label, "Token:", "令牌:");
-    tr!(stop_mcp, "Stop MCP", "停止 MCP");
-    tr!(start_mcp, "Start MCP", "启动 MCP");
     tr!(
         reconnect_after_drop,
         "Reconnect after drop",

@@ -86,6 +86,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
     ui.add_space(10.0);
 
+    let modbus_error = state.protocol.modbus_frame.validation_error();
+    let modbus_valid = modbus_error.is_none();
     let rtu_frame = state.protocol.modbus_frame.build_rtu_request();
     let tcp_frame = state.protocol.modbus_frame.build_tcp_request(1);
 
@@ -133,8 +135,15 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
 
+            if let Some(err) = modbus_error {
+                ui.colored_label(theme.status_error, format!("Invalid request: {err}"));
+            }
+
             if ui
-                .button(RichText::new(Tr::send_rtu(lang)).size(14.0))
+                .add_enabled(
+                    modbus_valid,
+                    egui::Button::new(RichText::new(Tr::send_rtu(lang)).size(14.0)),
+                )
                 .clicked()
             {
                 let data = state.protocol.modbus_frame.build_rtu_request();
@@ -151,7 +160,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             }
 
             if ui
-                .button(RichText::new(Tr::send_tcp(lang)).size(14.0))
+                .add_enabled(
+                    modbus_valid,
+                    egui::Button::new(RichText::new(Tr::send_tcp(lang)).size(14.0)),
+                )
                 .clicked()
             {
                 let data = state.protocol.modbus_frame.build_tcp_request(1);

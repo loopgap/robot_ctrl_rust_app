@@ -14,7 +14,6 @@ pub struct ConnectionManager {
     pub can: CanService,
     pub active_conn: ConnectionType,
     pub available_ports: Vec<String>,
-    pub usb_config: UsbConfig,
     pub reconnect_armed: bool,
     pub reconnect_paused_by_user: bool,
     pub next_reconnect_at: Option<Instant>,
@@ -23,6 +22,8 @@ pub struct ConnectionManager {
     pub port_scan_rx: Option<mpsc::Receiver<Vec<String>>>,
     pub serial_connect_rx: Option<mpsc::Receiver<Result<SerialService, String>>>,
     pub serial_connect_in_progress: bool,
+    pub tcp_connect_rx: Option<mpsc::Receiver<Result<TcpService, String>>>,
+    pub tcp_connect_in_progress: bool,
     pub port_scan_in_progress: bool,
     pub last_io_poll_instant: Instant,
     pub last_connection_check_instant: Instant,
@@ -42,7 +43,6 @@ impl ConnectionManager {
             can: CanService::new(),
             active_conn: ConnectionType::Serial,
             available_ports: Vec::new(),
-            usb_config: UsbConfig::default(),
             reconnect_armed: false,
             reconnect_paused_by_user: false,
             next_reconnect_at: None,
@@ -51,6 +51,8 @@ impl ConnectionManager {
             port_scan_rx: None,
             serial_connect_rx: None,
             serial_connect_in_progress: false,
+            tcp_connect_rx: None,
+            tcp_connect_in_progress: false,
             port_scan_in_progress: false,
             last_io_poll_instant: Instant::now(),
             last_connection_check_instant: Instant::now(),
@@ -200,6 +202,15 @@ impl ConnectionManager {
         self.reconnect_paused_by_user
     }
 
+    /// Clear only the pending attempt/backoff. Keep auto-reconnect armed so a
+    /// healthy connection can still detect a later drop and retry.
+    pub fn reset_reconnect_progress(&mut self) {
+        self.next_reconnect_at = None;
+        self.reconnect_attempts = 0;
+    }
+
+    /// Disarm auto-reconnect and clear pending work. Use only for explicit
+    /// user disconnects or exhausted retry loops.
     pub fn clear_reconnect_schedule(&mut self) {
         self.reconnect_armed = false;
         self.next_reconnect_at = None;

@@ -93,7 +93,7 @@ impl ModbusFrame {
             | ModbusFunction::ReadHoldingRegisters
             | ModbusFunction::ReadInputRegisters => {
                 frame.extend_from_slice(&self.start_address.to_be_bytes());
-                frame.extend_from_slice(&self.quantity.to_be_bytes());
+                frame.extend_from_slice(&self.clamped_quantity().to_be_bytes());
             }
             ModbusFunction::WriteSingleCoil => {
                 frame.extend_from_slice(&self.start_address.to_be_bytes());
@@ -111,7 +111,7 @@ impl ModbusFrame {
             }
             ModbusFunction::WriteMultipleCoils => {
                 frame.extend_from_slice(&self.start_address.to_be_bytes());
-                let qty = self.quantity;
+                let qty = self.clamped_quantity();
                 frame.extend_from_slice(&qty.to_be_bytes());
                 let byte_count = (qty as usize).div_ceil(8) as u8;
                 frame.push(byte_count);
@@ -129,10 +129,10 @@ impl ModbusFrame {
             }
             ModbusFunction::WriteMultipleRegisters => {
                 frame.extend_from_slice(&self.start_address.to_be_bytes());
-                let qty = self.write_values.len() as u16;
+                let qty = self.clamped_quantity();
                 frame.extend_from_slice(&qty.to_be_bytes());
                 frame.push((qty * 2) as u8);
-                for &val in &self.write_values {
+                for &val in self.write_values.iter().take(qty as usize) {
                     frame.extend_from_slice(&val.to_be_bytes());
                 }
             }
@@ -173,16 +173,32 @@ impl ModbusFrame {
                 let val = self.write_values.first().copied().unwrap_or(0);
                 pdu.extend_from_slice(&val.to_be_bytes());
             }
+            ModbusFunction::WriteMultipleCoils => {
+                pdu.extend_from_slice(&self.start_address.to_be_bytes());
+                let qty = self.clamped_quantity();
+                pdu.extend_from_slice(&qty.to_be_bytes());
+                let byte_count = (qty as usize).div_ceil(8) as u8;
+                pdu.push(byte_count);
+                for i in 0..byte_count as usize {
+                    let mut byte_val = 0u8;
+                    for bit in 0..8 {
+                        let idx = i * 8 + bit;
+                        if idx < self.write_values.len() && self.write_values[idx] != 0 {
+                            byte_val |= 1 << bit;
+                        }
+                    }
+                    pdu.push(byte_val);
+                }
+            }
             ModbusFunction::WriteMultipleRegisters => {
                 pdu.extend_from_slice(&self.start_address.to_be_bytes());
-                let qty = self.write_values.len() as u16;
+                let qty = self.clamped_quantity();
                 pdu.extend_from_slice(&qty.to_be_bytes());
                 pdu.push((qty * 2) as u8);
-                for &val in &self.write_values {
+                for &val in self.write_values.iter().take(qty as usize) {
                     pdu.extend_from_slice(&val.to_be_bytes());
                 }
             }
-            _ => {}
         }
 
         // MBAP Header
@@ -238,6 +254,54 @@ impl ModbusFrame {
             slave_id,
             function_code,
             data: response_data,
+            is_error: false,
+            error_code: None,
+        })
+    }
+
+    /// Parse a Modbus TCP response (MBAP header + PDU). This intentionally
+    /// accepts one complete frame; the caller handles stream framing.
+    pub fn parse_tcp_response(data: &[u8]) -> Option<ModbusResponse> {
+        if data.len() < 9 {
+            return None;
+        }
+        let payload_len = u16::from_be_bytes([data[4], data[5]]) as usize;
+        if payload_len < 2 || data.len() < 6 + payload_len {
+            return None;
+        }
+        let slave_id = data[6];
+        let function_code = data[7];
+        if function_code & 0x80 != 0 {
+            if payload_len < 3 {
+                return None;
+            }
+            return Some(ModbusResponse {
+                slave_id,
+                function_code: function_code & 0x7F,
+                data: Vec::new(),
+                is_error: true,
+                error_code: Some(data[8]),
+            });
+        }
+        // Read responses start with a byte count; write responses echo the
+        // address/value or quantity and carry no payload data.
+        if !(0x01..=0x04).contains(&function_code) {
+            return Some(ModbusResponse {
+                slave_id,
+                function_code,
+                data: Vec::new(),
+                is_error: false,
+                error_code: None,
+            });
+        }
+        let byte_count = data[8] as usize;
+        if byte_count > 253 || payload_len < 3 + byte_count || data.len() < 9 + byte_count {
+            return None;
+        }
+        Some(ModbusResponse {
+            slave_id,
+            function_code,
+            data: data[9..9 + byte_count].to_vec(),
             is_error: false,
             error_code: None,
         })
@@ -477,6 +541,30 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_write_response_has_no_byte_count_payload() {
+        // A write-single-register response echoes address+value; its third
+        // byte is the address high byte, not a byte count.
+        let frame = ModbusFrame {
+            slave_id: 1,
+            function: ModbusFunction::WriteSingleRegister,
+            start_address: 0x0001,
+            quantity: 1,
+            write_values: vec![0x000A],
+        };
+        let rtu = frame.build_rtu_request();
+        let parsed = ModbusFrame::parse_rtu_response(&rtu).expect("write response parses");
+        assert!(!parsed.is_error);
+        assert!(parsed.data.is_empty());
+
+        let tcp = vec![
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x10, 0x00, 0x00, 0x00, 0x01,
+        ];
+        let parsed = ModbusFrame::parse_tcp_response(&tcp).expect("write TCP response parses");
+        assert!(!parsed.is_error);
+        assert!(parsed.data.is_empty());
+    }
+
+    #[test]
     fn test_parse_rtu_response_overflow_byte_count() {
         // byte_count=255 但数据不够 → 应该返回 None 而不是 panic
         let mut resp = vec![0x01, 0x03, 0xFF, 0x00];
@@ -619,6 +707,50 @@ mod tests {
         // byte_count = ceil(10/8) = 2
         assert_eq!(rtu[6], 2);
     }
+
+    #[test]
+    fn test_modbus_validation_rejects_out_of_range() {
+        let mut frame = ModbusFrame::default();
+        assert!(frame.validation_error().is_none());
+        frame.quantity = 0;
+        assert!(frame.validation_error().is_some());
+        frame.quantity = 126;
+        assert!(frame.validation_error().is_some());
+        frame.function = ModbusFunction::WriteMultipleRegisters;
+        frame.write_values = vec![0; 124];
+        assert!(frame.validation_error().is_some());
+        frame.write_values.clear();
+        assert!(frame.validation_error().is_some());
+        frame.slave_id = 0;
+        assert!(frame.validation_error().is_some());
+    }
+
+    #[test]
+    fn test_modbus_builders_clamp_oversized_writes() {
+        let frame = ModbusFrame {
+            slave_id: 1,
+            function: ModbusFunction::WriteMultipleRegisters,
+            start_address: 0,
+            quantity: 1,
+            write_values: vec![0xFFFF; 200],
+        };
+        let rtu = frame.build_rtu_request();
+        assert_eq!(u16::from_be_bytes([rtu[4], rtu[5]]), 123);
+        assert_eq!(rtu[6], 246);
+        assert_eq!(rtu.len(), 255);
+
+        let coils = ModbusFrame {
+            slave_id: 1,
+            function: ModbusFunction::WriteMultipleCoils,
+            start_address: 0,
+            quantity: 5000,
+            write_values: Vec::new(),
+        };
+        let rtu = coils.build_rtu_request();
+        assert_eq!(u16::from_be_bytes([rtu[4], rtu[5]]), 1968);
+        assert_eq!(rtu[6], 246);
+    }
+
     #[test]
     fn test_build_tcp_mbap_header_structure() {
         let frame = ModbusFrame {

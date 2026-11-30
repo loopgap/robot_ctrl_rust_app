@@ -2,7 +2,7 @@ use crate::models::ConnectionStatus;
 use anyhow::Result;
 use chrono::Local;
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -18,6 +18,10 @@ const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Bound for worker→main data channel.
 /// Prevents unbounded memory growth if the UI thread falls behind.
 const WORKER_TO_MAIN_BOUND: usize = 64;
+
+/// Bound on queued TX writes from the UI thread. A stalled peer must not
+/// grow memory without limit.
+const MAIN_TO_WORKER_BOUND: usize = 1024;
 
 /// Timeout for connect result channel (prevents UI freeze on unreachable host).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -41,7 +45,7 @@ pub struct TcpService {
     shared_clients: Option<Arc<Mutex<Vec<String>>>>,
 
     // Communication with the background thread
-    tx: Option<mpsc::Sender<Vec<u8>>>,
+    tx: Option<mpsc::SyncSender<Vec<u8>>>,
     rx: Option<mpsc::Receiver<Vec<u8>>>,
     /// Pre-allocated scratch buffer for `try_read_raw` to avoid per-call heap allocation.
     rx_scratch: Vec<u8>,
@@ -88,8 +92,8 @@ impl TcpService {
 
         let addr_str = format!("{}:{}", self.host, self.port);
 
-        // Channel for main→worker data sends (unbounded: non-blocking for caller)
-        let (tx_to_thread, rx_from_main) = mpsc::channel::<Vec<u8>>();
+        // Bounded channel for main→worker data sends (try_send fails when full)
+        let (tx_to_thread, rx_from_main) = mpsc::sync_channel::<Vec<u8>>(MAIN_TO_WORKER_BOUND);
         // Bounded channel for worker→main received data
         let (tx_to_main, rx_from_thread) = mpsc::sync_channel::<Vec<u8>>(WORKER_TO_MAIN_BOUND);
         // Bounded sync_channel for connect result
@@ -106,10 +110,18 @@ impl TcpService {
         let port = self.port;
 
         let handle = thread::spawn(move || {
-            // Phase 1: connect
-            let addr = format!("{}:{}", host, port);
-            let socket_addr: std::net::SocketAddr = match addr.parse() {
-                Ok(a) => a,
+            // Phase 1: connect. Resolve hostnames (localhost, DNS) instead of
+            // requiring a pre-formatted SocketAddr.
+            let socket_addr = match (host.as_str(), port).to_socket_addrs() {
+                Ok(mut addrs) => match addrs.next() {
+                    Some(addr) => addr,
+                    None => {
+                        let _ = result_tx.send(Err(anyhow::anyhow!(
+                            "No address resolved for {host}:{port}"
+                        )));
+                        return;
+                    }
+                },
                 Err(e) => {
                     let _ = result_tx.send(Err(anyhow::anyhow!("Invalid address: {}", e)));
                     return;
@@ -118,7 +130,9 @@ impl TcpService {
 
             match TcpStream::connect_timeout(&socket_addr, Duration::from_secs(5)) {
                 Ok(mut stream) => {
-                    stream.set_nonblocking(true).ok();
+                    // Keep blocking mode so write_all honors the write
+                    // timeout; a 10 ms read timeout provides the poll cadence.
+                    stream.set_nonblocking(false).ok();
                     stream
                         .set_read_timeout(Some(Duration::from_millis(10)))
                         .ok();
@@ -202,7 +216,7 @@ impl TcpService {
         };
 
         // Channel for main→worker data sends
-        let (tx_to_thread, rx_from_main) = mpsc::channel::<Vec<u8>>();
+        let (tx_to_thread, rx_from_main) = mpsc::sync_channel::<Vec<u8>>(MAIN_TO_WORKER_BOUND);
         // Bounded channel for worker→main received data
         let (tx_to_main, rx_from_thread) = mpsc::sync_channel::<Vec<u8>>(WORKER_TO_MAIN_BOUND);
 
@@ -306,7 +320,9 @@ impl TcpService {
         while !stop_flag.load(Ordering::Acquire) {
             // Poll for new connections (non-blocking listener)
             if let Ok((stream, addr)) = listener.accept() {
-                stream.set_nonblocking(true).ok();
+                // Accepted sockets use timeouts, not non-blocking mode, so
+                // writes can wait for the configured write timeout.
+                stream.set_nonblocking(false).ok();
                 stream
                     .set_read_timeout(Some(Duration::from_millis(10)))
                     .ok();
@@ -492,8 +508,8 @@ impl ConnectionProvider for TcpService {
             ));
         }
         if let Some(tx) = &self.tx {
-            match tx.send(data.to_vec()) {
-                Ok(_) => {
+            match tx.try_send(data.to_vec()) {
+                Ok(()) => {
                     self.bytes_sent += data.len() as u64;
                     self.last_comm = Local::now().format("%H:%M:%S%.3f").to_string();
                     Ok(())

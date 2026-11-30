@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::DisplayMode;
 use crate::i18n::Language;
-use crate::models::{ConnectionType, SerialConfig};
+use crate::models::{ConnectionType, Preset, SerialConfig};
 
 #[derive(Debug, Clone, Default)]
 pub struct AppMetrics {
@@ -11,7 +11,6 @@ pub struct AppMetrics {
     pub llm_requests: u64,
     pub llm_success: u64,
     pub llm_failures: u64,
-    pub mcp_startups: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -34,8 +33,9 @@ pub fn parse_port(text: &str, label: &str) -> Result<u16, String> {
 
 pub const DEFAULT_UPDATE_DOC_URL: &str =
     "https://github.com/loopgap/robot_ctrl_rust_app/blob/main/docs/src/README.md";
-pub const DEFAULT_UPDATE_MANIFEST_URL: &str =
-    "https://raw.githubusercontent.com/example/robot_control_rust/main/update-manifest.json";
+/// No default remote manifest: a placeholder URL must never be trusted or
+/// silently used. Configure one explicitly or use the local docs fallback.
+pub const DEFAULT_UPDATE_MANIFEST_URL: &str = "";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VersionTriplet {
@@ -153,12 +153,12 @@ pub struct UserPreferences {
     pub sidebar_expanded: bool,
     pub motion_level_idx: usize,
     pub active_tab_idx: usize,
+    #[serde(default)]
+    pub presets: Vec<Preset>,
     pub parser_auto_parse: bool,
     pub display_mode: DisplayMode,
     pub llm_api_url: String,
     pub llm_model_name: String,
-    pub mcp_port_text: String,
-    pub mcp_token_text: String,
     pub active_conn: ConnectionType,
     pub serial_config: SerialConfig,
     pub tcp_host: String,
@@ -219,12 +219,11 @@ impl Default for UserPreferences {
             sidebar_expanded: true,
             motion_level_idx: 2,
             active_tab_idx: 0,
+            presets: Preset::defaults(),
             parser_auto_parse: true,
             display_mode: DisplayMode::Hex,
             llm_api_url: "https://api.openai.com/v1/chat/completions".into(),
             llm_model_name: "gpt-4o-mini".into(),
-            mcp_port_text: "3000".into(),
-            mcp_token_text: String::new(),
             active_conn: ConnectionType::Serial,
             serial_config: SerialConfig::default(),
             tcp_host: "127.0.0.1".into(),

@@ -1,6 +1,6 @@
 use base64::Engine as _;
 use eframe::egui;
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde_json::Value;
 
 use crate::file_ops::open_text_file;
@@ -25,20 +25,19 @@ impl VerifyMode {
         }
     }
 
-    fn algorithm_from_header(self, token: &str) -> Result<Algorithm, String> {
-        if !matches!(self, Self::Auto) {
-            return Ok(match self {
-                Self::Auto => unreachable!(),
-                Self::Hs256 => Algorithm::HS256,
-                Self::Rs256 => Algorithm::RS256,
-            });
-        }
-
-        let header = decode_header(token).map_err(|e| format!("header decode error: {}", e))?;
-        match header.alg {
-            Algorithm::HS256 => Ok(Algorithm::HS256),
-            Algorithm::RS256 => Ok(Algorithm::RS256),
-            other => Err(format!("unsupported algorithm: {:?}", other)),
+    fn algorithm_for_key(self, key: &str) -> Result<Algorithm, String> {
+        match self {
+            Self::Hs256 => Ok(Algorithm::HS256),
+            Self::Rs256 => Ok(Algorithm::RS256),
+            // Never let an attacker select the algorithm via the token header
+            // when the key shape already determines HS256 vs RS256.
+            Self::Auto => {
+                if key.trim_start().starts_with("-----BEGIN") {
+                    Ok(Algorithm::RS256)
+                } else {
+                    Ok(Algorithm::HS256)
+                }
+            }
         }
     }
 }
@@ -403,8 +402,12 @@ impl JwtInspectorTool {
         match decode_json_part(parts[1]) {
             Ok(v) => {
                 self.payload_pretty = v;
-                self.verified = true;
-                self.status = lang.tr("解析成功", "Decoded successfully");
+                // Decoding is not verification. Keep `verified=false` until
+                // verify_signature() succeeds.
+                self.status = lang.tr(
+                    "解析成功（签名未验证）",
+                    "Decoded successfully (signature not verified)",
+                );
             }
             Err(e) => {
                 self.status = match lang {
@@ -431,7 +434,10 @@ impl JwtInspectorTool {
             return;
         }
 
-        let algorithm = match self.verify_mode.algorithm_from_header(self.token.trim()) {
+        let algorithm = match self
+            .verify_mode
+            .algorithm_for_key(self.verification_key.trim())
+        {
             Ok(algorithm) => algorithm,
             Err(err) => {
                 self.verified = false;
@@ -470,8 +476,11 @@ impl JwtInspectorTool {
                 self.payload_pretty = serde_json::to_string_pretty(&data.claims)
                     .unwrap_or_else(|_| self.payload_pretty.clone());
                 self.status = match lang {
-                    Language::Zh => format!("验签通过：{:?}", algorithm),
-                    Language::En => format!("Signature verified: {:?}", algorithm),
+                    Language::Zh => format!("验签通过（未校验过期/生效时间）：{:?}", algorithm),
+                    Language::En => format!(
+                        "Signature verified (expiry/nbf not checked): {:?}",
+                        algorithm
+                    ),
                 };
             }
             Err(err) => {
@@ -578,6 +587,35 @@ r4TBsUwuH0FjxvOrsZ5UGVsRptbPwmoB0cj7NqwYhun9sbgBGEwLuF4mZAJ4DqAq
     }
 
     #[test]
+    fn inspect_does_not_report_signature_verified() {
+        let mut tool = JwtInspectorTool {
+            token: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.invalid".to_string(),
+            ..Default::default()
+        };
+        tool.inspect(Language::En);
+        assert!(!tool.verified);
+        assert!(tool.status.contains("not verified"));
+    }
+
+    #[test]
+    fn auto_mode_uses_key_shape_not_token_header() {
+        let token = encode(
+            &Header::new(Algorithm::HS256),
+            &serde_json::json!({"sub":"demo"}),
+            &EncodingKey::from_secret(b"secret-123"),
+        )
+        .expect("token");
+        let mut tool = JwtInspectorTool {
+            token,
+            verification_key: RS256_PUBLIC_KEY_PEM.to_string(),
+            verify_mode: VerifyMode::Auto,
+            ..Default::default()
+        };
+        tool.verify_signature(Language::En);
+        assert!(!tool.verified, "PEM key must not be used as HMAC secret");
+    }
+
+    #[test]
     fn verify_hs256_wrong_key() {
         let token = encode(
             &Header::new(Algorithm::HS256),
@@ -630,9 +668,9 @@ r4TBsUwuH0FjxvOrsZ5UGVsRptbPwmoB0cj7NqwYhun9sbgBGEwLuF4mZAJ4DqAq
     #[test]
     fn jwt_inspector_default_values() {
         let tool = JwtInspectorTool::default();
-        assert!(tool.token.is_empty());
+        assert_eq!(tool.token, "");
         assert!(!tool.verified);
-        assert!(tool.status.is_empty());
+        assert_eq!(tool.status, "");
     }
 
     #[test]

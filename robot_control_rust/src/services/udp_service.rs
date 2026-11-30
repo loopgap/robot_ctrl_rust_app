@@ -13,6 +13,9 @@ use super::connection_provider::ConnectionProvider;
 /// Bound for worker→main data channel.
 const WORKER_TO_MAIN_BOUND: usize = 64;
 
+/// Bound on queued TX datagrams from the UI thread.
+const MAIN_TO_WORKER_BOUND: usize = 1024;
+
 /// Bounded join timeout for worker thread shutdown.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -43,7 +46,7 @@ pub struct UdpService {
     pub last_recv_from: String,
 
     // Communication with the background thread
-    tx: Option<mpsc::Sender<UdpWorkerMsg>>,
+    tx: Option<mpsc::SyncSender<UdpWorkerMsg>>,
     rx: Option<mpsc::Receiver<UdpRecvData>>,
     /// Pre-allocated scratch buffer for `try_read_raw` to avoid per-call heap allocation.
     rx_scratch: Vec<u8>,
@@ -102,7 +105,7 @@ impl UdpService {
         };
 
         // Channel for main→worker send commands
-        let (tx_to_thread, rx_from_main) = mpsc::channel::<UdpWorkerMsg>();
+        let (tx_to_thread, rx_from_main) = mpsc::sync_channel::<UdpWorkerMsg>(MAIN_TO_WORKER_BOUND);
         // Bounded channel for worker→main received data
         let (tx_to_main, rx_from_thread) = mpsc::sync_channel::<UdpRecvData>(WORKER_TO_MAIN_BOUND);
 
@@ -231,8 +234,8 @@ impl UdpService {
             ));
         }
         if let Some(tx) = &self.tx {
-            match tx.send(UdpWorkerMsg::SendTo(data.to_vec(), addr.to_string())) {
-                Ok(_) => {
+            match tx.try_send(UdpWorkerMsg::SendTo(data.to_vec(), addr.to_string())) {
+                Ok(()) => {
                     self.bytes_sent += data.len() as u64;
                     self.last_comm = Local::now().format("%H:%M:%S%.3f").to_string();
                     Ok(())
@@ -257,8 +260,8 @@ impl UdpService {
             ));
         }
         if let Some(tx) = &self.tx {
-            match tx.send(UdpWorkerMsg::SendDefault(data.to_vec())) {
-                Ok(_) => {
+            match tx.try_send(UdpWorkerMsg::SendDefault(data.to_vec())) {
+                Ok(()) => {
                     self.bytes_sent += data.len() as u64;
                     self.last_comm = Local::now().format("%H:%M:%S%.3f").to_string();
                     Ok(())

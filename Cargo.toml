@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 authors = ["Robot Control Team"]
 license = "GPL-3.0-only"
@@ -49,6 +49,7 @@ mockall = "0.14.0"
 
 # ── Tools suite ──
 regex = "1"
+csv = "1"
 crc32fast = "1"
 sha2 = "0.10"
 hmac = "0.12"
@@ -170,6 +171,7 @@ or_fun_call = "allow"
 unnested_or_patterns = "allow"
 unused_async_trait_impl = "allow"
 manual_midpoint = "allow"
+assert_is_empty = "allow"
 # Quality lints — kept as warnings:
 unused_async = "warn"
 redundant_clone = "warn"

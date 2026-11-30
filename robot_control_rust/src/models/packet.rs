@@ -430,8 +430,17 @@ impl PacketParser {
         let header = parse_hex_string(&tmpl.header_hex);
         let tail = parse_hex_string(&tmpl.tail_hex);
 
-        // Check minimum length
-        let min_len = header.len() + tail.len() + if tmpl.include_length { 1 } else { 0 };
+        let checksum_len = match tmpl.checksum_type {
+            ChecksumType::None => 0,
+            ChecksumType::Sum8 | ChecksumType::Xor | ChecksumType::Crc8 => 1,
+            ChecksumType::Crc16Modbus | ChecksumType::Crc16Ccitt => 2,
+            ChecksumType::Crc32 => 4,
+        };
+
+        // Check minimum length. The checksum is part of the frame even when
+        // the length byte is disabled; omitting it here caused usize underflow.
+        let min_len =
+            header.len() + tail.len() + checksum_len + if tmpl.include_length { 1 } else { 0 };
         if data.len() < min_len {
             return None;
         }
@@ -458,18 +467,16 @@ impl PacketParser {
             len
         } else {
             // Calculate: total - header - tail - checksum_len
-            let checksum_len = match tmpl.checksum_type {
-                ChecksumType::None => 0,
-                ChecksumType::Sum8 | ChecksumType::Xor | ChecksumType::Crc8 => 1,
-                ChecksumType::Crc16Modbus | ChecksumType::Crc16Ccitt => 2,
-                ChecksumType::Crc32 => 4,
-            };
-            data.len() - header.len() - tail.len() - checksum_len
+            data.len()
+                .checked_sub(header.len() + tail.len() + checksum_len)?
         };
 
         let payload_start = offset;
-        let payload_end = offset + payload_len;
-        if payload_end > data.len() {
+        let payload_end = offset.checked_add(payload_len)?;
+        // A length byte that reaches into the checksum/tail is malformed;
+        // reject instead of silently treating trailer bytes as payload.
+        let payload_limit = data.len() - tail.len() - checksum_len;
+        if payload_end > payload_limit {
             return None;
         }
 
@@ -1286,6 +1293,43 @@ mod tests {
         let parsed = parser.try_parse(&built).unwrap();
         assert!(parsed.checksum_ok);
         assert_eq!(parsed.fields[0].value_str, "42");
+    }
+
+    #[test]
+    fn test_short_frame_without_length_does_not_panic() {
+        let tmpl = PacketTemplate {
+            name: "Short".into(),
+            header_hex: "AA".into(),
+            fields: vec![],
+            checksum_type: ChecksumType::Sum8,
+            tail_hex: "55".into(),
+            include_length: false,
+            description: String::new(),
+        };
+        let parser = PacketParser::new(vec![tmpl]);
+        assert!(parser.try_parse(&[0xAA, 0x55]).is_none());
+        assert!(parser.try_parse(&[0xAA]).is_none());
+    }
+
+    #[test]
+    fn test_length_byte_cannot_consume_checksum_or_tail() {
+        let tmpl = PacketTemplate {
+            name: "Bounded".into(),
+            header_hex: "AA".into(),
+            fields: vec![],
+            checksum_type: ChecksumType::Sum8,
+            tail_hex: "55".into(),
+            include_length: true,
+            description: String::new(),
+        };
+        let parser = PacketParser::new(vec![tmpl]);
+        let mut valid = vec![0xAA, 0x00];
+        let sum = compute_checksum(ChecksumType::Sum8, &valid[1..2]);
+        valid.extend_from_slice(&sum);
+        valid.push(0x55);
+        assert!(parser.try_parse(&valid).is_some());
+        // Length says three payload bytes, but only the checksum/tail remain.
+        assert!(parser.try_parse(&[0xAA, 0x03, 0x00, 0x00, 0x55]).is_none());
     }
 
     #[test]

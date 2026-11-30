@@ -28,7 +28,10 @@ impl TimeConverterTool {
 
     pub fn load_input(&mut self, text: String) {
         let trimmed = text.trim().to_string();
-        if trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+        let unsigned = trimmed.strip_prefix('-').unwrap_or(&trimmed);
+        let looks_like_timestamp =
+            !trimmed.is_empty() && unsigned.chars().all(|ch| ch.is_ascii_digit());
+        if looks_like_timestamp {
             self.timestamp_input = trimmed;
             self.datetime_input.clear();
         } else {
@@ -366,16 +369,27 @@ mod tests {
     fn test_load_input_detects_timestamp() {
         let mut t = tool();
         t.load_input("1704067200".into());
-        assert!(!t.timestamp_input.is_empty());
-        assert!(t.datetime_input.is_empty());
+        assert_ne!(t.timestamp_input, "");
+        assert_eq!(t.datetime_input, "");
     }
 
     #[test]
     fn test_load_input_detects_datetime() {
         let mut t = tool();
         t.load_input("2024-01-01 00:00:00".into());
-        assert!(!t.datetime_input.is_empty());
+        assert_ne!(t.datetime_input, "");
+        assert_eq!(t.timestamp_input, "");
+    }
+
+    #[test]
+    fn test_load_input_detects_negative_timestamp_and_empty() {
+        let mut t = tool();
+        t.load_input("-1704067200".into());
+        assert_eq!(t.timestamp_input, "-1704067200");
+        assert_eq!(t.datetime_input, "");
+        t.load_input("   ".into());
         assert!(t.timestamp_input.is_empty());
+        assert!(t.datetime_input.is_empty());
     }
 
     #[test]
@@ -405,7 +419,7 @@ mod tests {
         t.output = "test".into();
         t.executed = true;
         t.clear();
-        assert!(t.output.is_empty());
+        assert_eq!(t.output, "");
         assert!(!t.executed);
     }
 }

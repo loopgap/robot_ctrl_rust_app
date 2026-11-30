@@ -390,7 +390,7 @@ mod tests {
         t.output = "test".into();
         t.matched_count = 5;
         t.clear();
-        assert!(t.output.is_empty());
+        assert_eq!(t.output, "");
         assert_eq!(t.matched_count, 0);
     }
 }

@@ -250,14 +250,15 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             .channel_buffers
             .push(crate::models::data_channel::TimeSeriesBuffer::default());
     }
+    // Newly added RobotState channels get a one-time backfill. Ongoing data is
+    // fed in `AppState::poll_data`, not on every frame.
     let mut dropped_total = 0usize;
     for (i, ch) in state.viz.data_channels.iter().enumerate() {
         if let DataSource::RobotState(field) = &ch.source {
+            let history = &state.control.state_history;
             let buf = &mut state.viz.channel_buffers[i];
-            let expected_len = state.control.state_history.len();
-            if buf.data.len() < expected_len {
-                let start = buf.data.len();
-                for s in &state.control.state_history[start..] {
+            if buf.data.is_empty() && !history.is_empty() {
+                for s in history {
                     let v = match field {
                         RobotStateField::Position => s.position,
                         RobotStateField::Velocity => s.velocity,
@@ -266,10 +267,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                         RobotStateField::Error => s.error,
                         RobotStateField::PidOutput => s.pid_output,
                     };
-                    let dropped = buf.push_with_overflow(v);
-                    if dropped > 0 {
-                        dropped_total += dropped;
-                    }
+                    dropped_total += buf.push_with_overflow(v);
                 }
             }
         }

@@ -52,76 +52,82 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let log_height = available.max(120.0);
 
     settings_card(ui, |ui| {
-        ScrollArea::vertical()
-            .max_height(log_height)
-            .auto_shrink([false; 2])
-            .stick_to_bottom(state.ui.auto_scroll)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
+        if state.log.log_entries.is_empty() {
+            crate::views::ui_kit::empty_state(
+                ui,
+                "term",
+                Tr::no_data_yet(lang),
+                "Connect and send data to see logs.",
+                &theme,
+            );
+        } else {
+            let display_mode = state.ui.display_mode;
+            let entries = &state.log.log_entries;
+            let row_height = 20.0;
+            ScrollArea::vertical()
+                .max_height(log_height)
+                .auto_shrink([false; 2])
+                .stick_to_bottom(state.ui.auto_scroll)
+                .show_rows(ui, row_height, entries.len(), |ui, row_range| {
+                    ui.set_min_width(ui.available_width());
+                    for index in row_range {
+                        let entry = &entries[index];
+                        let (prefix, color, bg_chip) = match entry.direction {
+                            LogDirection::Tx => {
+                                ("TX", theme.tx_color, theme.tx_color.gamma_multiply(0.18))
+                            }
+                            LogDirection::Rx => {
+                                ("RX", theme.rx_color, theme.rx_color.gamma_multiply(0.18))
+                            }
+                            LogDirection::Info => (
+                                "INFO",
+                                theme.info_color,
+                                theme.info_color.gamma_multiply(0.18),
+                            ),
+                        };
 
-                if state.log.log_entries.is_empty() {
-                    crate::views::ui_kit::empty_state(
-                        ui,
-                        "term",
-                        Tr::no_data_yet(lang),
-                        "Connect and send data to see logs.",
-                        &theme,
-                    );
-                }
+                        let formatted = format_data_with_mode(&entry.data, display_mode);
 
-                for entry in &state.log.log_entries {
-                    let (prefix, color, bg_chip) = match entry.direction {
-                        LogDirection::Tx => {
-                            ("TX", theme.tx_color, theme.tx_color.gamma_multiply(0.18))
-                        }
-                        LogDirection::Rx => {
-                            ("RX", theme.rx_color, theme.rx_color.gamma_multiply(0.18))
-                        }
-                        LogDirection::Info => (
-                            "INFO",
-                            theme.info_color,
-                            theme.info_color.gamma_multiply(0.18),
-                        ),
-                    };
-
-                    let formatted = format_data_with_mode(&entry.data, state.ui.display_mode);
-
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(
-                            RichText::new(&entry.timestamp)
-                                .size(11.0)
-                                .color(theme.text_muted)
-                                .monospace(),
-                        );
-                        ui.label(
-                            RichText::new(format!("[{}]", entry.channel))
-                                .size(11.0)
-                                .color(theme.text_label),
-                        );
-                        egui::Frame::NONE
-                            .fill(bg_chip)
-                            .stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6)))
-                            .corner_radius(3.0)
-                            .inner_margin(egui::Margin::symmetric(5, 1))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(prefix)
-                                        .size(10.5)
-                                        .color(color)
-                                        .strong()
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                RichText::new(&entry.timestamp)
+                                    .size(11.0)
+                                    .color(theme.text_muted)
+                                    .monospace(),
+                            );
+                            ui.label(
+                                RichText::new(format!("[{}]", entry.channel))
+                                    .size(11.0)
+                                    .color(theme.text_label),
+                            );
+                            egui::Frame::NONE
+                                .fill(bg_chip)
+                                .stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6)))
+                                .corner_radius(3.0)
+                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(prefix)
+                                            .size(10.5)
+                                            .color(color)
+                                            .strong()
+                                            .monospace(),
+                                    );
+                                });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&formatted)
+                                        .size(12.5)
+                                        .color(theme.text_primary)
                                         .monospace(),
-                                );
-                            });
-                        ui.label(
-                            RichText::new(&formatted)
-                                .size(12.5)
-                                .color(theme.text_primary)
-                                .monospace(),
-                        );
-                    });
-                }
-            });
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+                });
+        }
     });
 
     ui.add_space(10.0);
