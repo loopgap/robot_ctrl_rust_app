@@ -11,7 +11,7 @@ mod views;
 
 use app::{
     ActiveTab, AppState, DisplayMode, LogDirection, DEFAULT_UI_SCALE_PERCENT, MAX_UI_SCALE_PERCENT,
-    MIN_UI_SCALE_PERCENT, UI_SCALE_STEP_PERCENT,
+    MIN_UI_SCALE_PERCENT, NAV_GROUPS, UI_SCALE_STEP_PERCENT,
 };
 use eframe::egui::{self, RichText};
 use i18n::{Language, Tr};
@@ -19,45 +19,6 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
-
-struct NavGroup {
-    name_zh: &'static str,
-    name_en: &'static str,
-    tabs: &'static [ActiveTab],
-}
-
-const NAV_GROUPS: &[NavGroup] = &[
-    NavGroup {
-        name_zh: "基础与通信",
-        name_en: "CORE & COMM",
-        tabs: &[
-            ActiveTab::Dashboard,
-            ActiveTab::Connections,
-            ActiveTab::SerialDebug,
-        ],
-    },
-    NavGroup {
-        name_zh: "协议与总线",
-        name_en: "BUS & PROTOCOL",
-        tabs: &[
-            ActiveTab::ProtocolAnalysis,
-            ActiveTab::PacketBuilder,
-            ActiveTab::ModbusTools,
-            ActiveTab::CanopenTools,
-            ActiveTab::Topology,
-        ],
-    },
-    NavGroup {
-        name_zh: "控制与算法",
-        name_en: "CONTROL & AI",
-        tabs: &[
-            ActiveTab::PidControl,
-            ActiveTab::NnTuning,
-            ActiveTab::DataViz,
-            ActiveTab::SimulationLab,
-        ],
-    },
-];
 
 struct RobotControlApp {
     state: AppState,
@@ -366,11 +327,7 @@ impl RobotControlApp {
                         for group in NAV_GROUPS {
                             if show_expanded_content {
                                 ui.add_space(6.0);
-                                let group_name = if lang == Language::Chinese {
-                                    group.name_zh
-                                } else {
-                                    group.name_en
-                                };
+                                let group_name = group.label(lang);
                                 ui.horizontal(|ui| {
                                     ui.add_space(14.0);
                                     ui.label(
@@ -399,7 +356,7 @@ impl RobotControlApp {
                                 ui.add_space(4.0);
                             }
 
-                            for &tab in group.tabs {
+                            for &tab in group.tabs() {
                                 let selected = self.state.active_tab == tab;
                                 let text = tab.label(lang);
                                 let icon = tab.icon_kind();
@@ -839,31 +796,11 @@ impl RobotControlApp {
             ui.add_space(y_offset);
         }
 
-        // Dual-track viewport architecture:
-        // Track 1: Fixed-height IDE viewports (fill 100% height, internal scrolling)
-        // Track 2: Resilient scrollable document/form viewports (wrapped in outer ScrollArea)
-        match self.state.active_tab {
-            ActiveTab::SerialDebug => views::serial_debug::show(ui, &mut self.state),
-            ActiveTab::ProtocolAnalysis => views::protocol_analysis::show(ui, &mut self.state),
-            ActiveTab::DataViz => views::data_viz::show(ui, &mut self.state),
-            ActiveTab::SimulationLab => views::simulation_lab::show(ui, &mut self.state),
-            ActiveTab::PacketBuilder => views::packet_builder::show(ui, &mut self.state),
-            tab => {
-                egui::ScrollArea::vertical()
-                    .id_salt("document_viewport_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match tab {
-                        ActiveTab::Dashboard => views::dashboard::show(ui, &mut self.state),
-                        ActiveTab::Connections => views::connections::show(ui, &mut self.state),
-                        ActiveTab::Topology => views::topology::show(ui, &mut self.state),
-                        ActiveTab::PidControl => views::pid_control::show(ui, &mut self.state),
-                        ActiveTab::NnTuning => views::nn_tuning::show(ui, &mut self.state),
-                        ActiveTab::ModbusTools => views::modbus_view::show(ui, &mut self.state),
-                        ActiveTab::CanopenTools => views::canopen_view::show(ui, &mut self.state),
-                        _ => unreachable!(),
-                    });
-            }
-        }
+        // Dual-track viewport architecture (fixed-height IDE viewports vs.
+        // outer-scrolled document views) and the view route both come from the
+        // navigation metadata table, see `app::navigation`.
+        let tab = self.state.active_tab;
+        tab.render_view(ui, &mut self.state);
     }
 
     fn maybe_auto_save_preferences(&mut self) {
