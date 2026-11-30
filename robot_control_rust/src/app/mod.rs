@@ -664,7 +664,6 @@ impl AppState {
         }
     }
 
-
     pub fn apply_performance_profile(&mut self) {
         let profile = self.performance_profile();
         self.log.enforce_limits(profile.max_log_entries.max(1));
@@ -988,8 +987,11 @@ impl AppState {
         }
     }
 
-    fn fetch_update_manifest(&self, manifest_url: &str) -> Result<UpdateManifest, String> {
-        let timeout = self.ui.update_check_timeout_ms.clamp(500, 10_000) as u64;
+    fn fetch_update_manifest(
+        manifest_url: &str,
+        timeout_ms: u64,
+    ) -> Result<UpdateManifest, String> {
+        let timeout = timeout_ms.clamp(500, 10_000);
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_millis(timeout)))
             .build();
@@ -1150,7 +1152,6 @@ impl AppState {
         (ok, total)
     }
 
-
     // 用户偏好设置
     fn to_user_preferences(&self) -> UserPreferences {
         let active_tab_idx = ActiveTab::all()
@@ -1236,8 +1237,7 @@ impl AppState {
         self.ui.display_mode = prefs.display_mode;
         self.ui.llm_api_url = prefs.llm_api_url;
         self.ui.llm_model_name = prefs.llm_model_name;
-        self.ui.mcp_port_text = prefs.mcp_port_text;
-        self.ui.mcp_token_text = prefs.mcp_token_text;
+
         self.conn.active_conn = prefs.active_conn;
         self.ui.conn_type_idx = ConnectionType::all()
             .iter()
@@ -1427,8 +1427,14 @@ impl AppState {
     }
 
     fn csv_escape(value: &str) -> String {
-        let escaped = value.replace('"', "\"\"");
-        format!("\"{}\"", escaped)
+        let mut escaped = value.replace('"', "\"\"");
+        if matches!(
+            escaped.trim_start().chars().next(),
+            Some('=' | '+' | '-' | '@' | '\t' | '\r')
+        ) {
+            escaped.insert(0, '\'');
+        }
+        format!("\"{escaped}\"")
     }
 
     pub fn export_logs_csv(&self) -> AppResult<std::path::PathBuf> {
@@ -1890,7 +1896,21 @@ impl AppState {
                 .udp
                 .send_default(data)
                 .map_err(|e| format!("UDP send failed: {e}")),
-            _ => Err("Channel not supported".into()),
+            ConnectionType::Can | ConnectionType::CanFd => {
+                let id =
+                    u32::from_str_radix(self.ui.can_id_text.trim().trim_start_matches("0x"), 16)
+                        .unwrap_or(0x100);
+                self.conn
+                    .can
+                    .send_frame(crate::services::can_service::CanFrame {
+                        id,
+                        extended: self.ui.can_extended || id > 0x7FF,
+                        fd: self.conn.active_conn == ConnectionType::CanFd,
+                        data: data.to_vec(),
+                        ..Default::default()
+                    });
+                Ok(())
+            }
         }
         .map_err(AppError::Other);
 
@@ -2123,6 +2143,20 @@ impl AppState {
             }
         }
 
+        // CAN/CAN FD simulator: record the emergency frame so it is visible
+        // even when no physical CAN backend is configured.
+        if self.conn.can.is_running {
+            // CANopen NMT broadcast "stop remote node" (COB-ID 0x000,
+            // command 0x02, node 0 = all nodes).
+            let frame = crate::services::can_service::CanFrame {
+                id: 0x000,
+                data: vec![0x02],
+                ..Default::default()
+            };
+            self.conn.can.send_frame(frame);
+            self.add_info_log("CANopen NMT stop frame recorded (simulator only)");
+        }
+
         // Report result
         if any_success {
             self.status_message = "EMERGENCY STOP!".into();
@@ -2216,7 +2250,74 @@ impl AppState {
 
     // Parsed packet data feeds visualization channels
 
-    /// Push parsed packet fields into matching visualization channel buffers.
+    fn process_modbus_response(&mut self, raw: &[u8], tcp: bool) {
+        let response = if tcp {
+            ModbusFrame::parse_tcp_response(raw)
+        } else {
+            ModbusFrame::parse_rtu_response(raw)
+        };
+        let Some(response) = response else {
+            return;
+        };
+        if response.is_error {
+            let line = format!(
+                "[RX {}] exception {}: {}",
+                if tcp { "TCP" } else { "RTU" },
+                response.error_code.unwrap_or_default(),
+                response.error_description().unwrap_or("unknown")
+            );
+            self.protocol.modbus_response_log.push(line.clone());
+            self.add_info_log(&line);
+            return;
+        }
+
+        if matches!(response.function_code, 0x01..=0x04) {
+            let registers = response.as_registers();
+            if !registers.is_empty() {
+                let start = self.protocol.modbus_frame.start_address as usize;
+                let end = start.saturating_add(registers.len());
+                if self.protocol.modbus_registers.len() < end {
+                    self.protocol.modbus_registers.resize(end, 0);
+                }
+                self.protocol.modbus_registers[start..end].copy_from_slice(&registers);
+            }
+        }
+        self.protocol.modbus_response_log.push(format!(
+            "[RX {}] function 0x{:02X}, {} bytes",
+            if tcp { "TCP" } else { "RTU" },
+            response.function_code,
+            response.data.len()
+        ));
+    }
+
+    /// Feed a freshly received RobotState into every RobotState-backed chart
+    /// channel. Called at the data source, not once per frame.
+    pub fn feed_robot_state_to_channels(&mut self, state: &RobotState) {
+        let mut dropped_total = 0usize;
+        while self.viz.channel_buffers.len() < self.viz.data_channels.len() {
+            self.viz.channel_buffers.push(TimeSeriesBuffer::default());
+        }
+        for (i, ch) in self.viz.data_channels.iter().enumerate() {
+            if !ch.enabled {
+                continue;
+            }
+            if let DataSource::RobotState(field) = &ch.source {
+                let value = match field {
+                    RobotStateField::Position => state.position,
+                    RobotStateField::Velocity => state.velocity,
+                    RobotStateField::Current => state.current,
+                    RobotStateField::Temperature => state.temperature,
+                    RobotStateField::Error => state.error,
+                    RobotStateField::PidOutput => state.pid_output,
+                };
+                dropped_total += self.viz.channel_buffers[i].push_with_overflow(value);
+            }
+        }
+        if dropped_total > 0 {
+            self.report_channel_overflow(dropped_total);
+        }
+    }
+
     pub fn feed_parsed_to_channels(&mut self, parsed: &ParsedPacket) {
         let mut dropped_total = 0usize;
         for (i, ch) in self.viz.data_channels.iter().enumerate() {

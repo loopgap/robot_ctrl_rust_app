@@ -225,13 +225,22 @@ impl CsvCleanerTool {
             }
         }
 
-            let cols: Vec<String> = line.split(',').map(|c| c.trim().to_string()).collect();
-            if let Some(w) = width {
-                if cols.len() != w {
-                    invalid += 1;
-                }
-            } else {
-                width = Some(cols.len());
+        let invalid = rows.first().map_or(0, |header| {
+            rows.iter()
+                .skip(1)
+                .filter(|row| row.len() != header.len())
+                .count()
+        });
+
+        let mut output_rows = Vec::new();
+        if !rows.is_empty() {
+            // Keep the header in its original position; only data rows are
+            // eligible for deduplication.
+            output_rows.push(rows[0].clone());
+            let mut data_rows = rows.into_iter().skip(1).collect::<Vec<_>>();
+            if self.dedup {
+                let mut seen = std::collections::HashSet::new();
+                data_rows.retain(|row| seen.insert(row.clone()));
             }
             output_rows.extend(data_rows);
         }
@@ -250,6 +259,13 @@ impl CsvCleanerTool {
             match lang {
                 Language::Zh => format!("CSV 解析失败：{error}"),
                 Language::En => format!("CSV parse failed: {error}"),
+            }
+        } else if self.verified {
+            match lang {
+                Language::Zh => format!("清洗完成：{} 行，列宽一致", output_rows.len()),
+                Language::En => {
+                    format!("Cleaned {} rows with consistent columns", output_rows.len())
+                }
             }
         } else {
             match lang {

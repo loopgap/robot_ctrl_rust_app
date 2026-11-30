@@ -558,10 +558,26 @@ impl Tr {
     tr_fmt!(found_ports(n: usize), "Found {} ports", "发现 {} 个端口");
     tr_fmt!(sent_bytes(n: usize), "Sent {} bytes", "已发送 {} 字节");
     tr_fmt!(send_error(e: &str), "Send error: {}", "发送失败: {}");
-    tr_fmt!(applied_preset(name: &str), "Applied preset: {}", "已应用预设: {}");
-    tr_fmt!(parse_success(name: &str, count: usize), "Parsed '{}': {} fields", "已解析 '{}': {} 个字段");
-    tr_fmt!(logs_exported(path: &str), "Logs exported: {}", "日志已导出: {}");
-    tr_fmt!(logs_export_failed(err: &str), "Log export failed: {}", "日志导出失败: {}");
+    tr_fmt!(
+        applied_preset(name: &str),
+        "Applied preset: {}",
+        "已应用预设: {}"
+    );
+    tr_fmt!(
+        parse_success(name: &str, count: usize),
+        "Parsed '{}': {} fields",
+        "已解析 '{}': {} 个字段"
+    );
+    tr_fmt!(
+        logs_exported(path: &str),
+        "Logs exported: {}",
+        "日志已导出: {}"
+    );
+    tr_fmt!(
+        logs_export_failed(err: &str),
+        "Log export failed: {}",
+        "日志导出失败: {}"
+    );
     tr_fmt!(ui_scale_set(percent: u32), "UI scale: {}%", "界面缩放: {}%");
 }
 

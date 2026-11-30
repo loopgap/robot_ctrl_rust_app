@@ -8,6 +8,7 @@ use crate::models::canopen::{
     PdoDirection, SdoAction,
 };
 use crate::models::packet::{bytes_to_hex, parse_hex_string};
+use crate::models::ConnectionType;
 use crate::views::ui_kit::{page_header, settings_card};
 use egui::{self, Color32, RichText, Ui};
 
@@ -1509,6 +1510,36 @@ fn bi(lang: Language, en: &'static str, zh: &'static str) -> &'static str {
 
 fn send_canopen_frame(state: &mut AppState, tag: &str, cob_id: u16, data: &[u8]) {
     let lang = state.lang();
+    let is_can = matches!(
+        state.conn.active_conn,
+        ConnectionType::Can | ConnectionType::CanFd
+    );
+
+    if is_can {
+        let frame = crate::services::can_service::CanFrame {
+            id: u32::from(cob_id),
+            extended: cob_id > 0x7FF,
+            fd: state.conn.active_conn == ConnectionType::CanFd,
+            data: data.to_vec(),
+            ..Default::default()
+        };
+        state.conn.can.send_frame(frame);
+        let line = format!("[TX {}] ID={:#05X} {}", tag, cob_id, bytes_to_hex(data));
+        state.protocol.canopen_log.push(line.clone());
+        state.status_message = format!(
+            "{} {} {}",
+            bi(
+                lang,
+                "Simulated CANopen frame recorded",
+                "CANopen 仿真帧已记录"
+            ),
+            data.len(),
+            bi(lang, "bytes", "字节"),
+        );
+        state.add_info_log(&line);
+        return;
+    }
+
     match state.send_data(data) {
         Ok(()) => {
             let line = format!("[TX {}] ID={:#05X} {}", tag, cob_id, bytes_to_hex(data));

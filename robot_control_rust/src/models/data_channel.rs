@@ -391,7 +391,10 @@ mod tests {
         assert_eq!(buf.push_with_overflow(2.0), 0);
         assert_eq!(buf.push_with_overflow(3.0), 0);
         assert_eq!(buf.push_with_overflow(4.0), 1);
-        assert_eq!(buf.data, vec![2.0, 3.0, 4.0]);
+        assert_eq!(
+            buf.data.iter().copied().collect::<Vec<_>>(),
+            vec![2.0, 3.0, 4.0]
+        );
         assert_eq!(buf.dropped_points, 1);
     }
 
@@ -647,7 +650,10 @@ mod tests {
         assert_eq!(buf.data.len(), 3);
         assert_eq!(total_dropped, 7);
         assert_eq!(buf.dropped_points, 7);
-        assert_eq!(buf.data, vec![7.0, 8.0, 9.0]);
+        assert_eq!(
+            buf.data.iter().copied().collect::<Vec<_>>(),
+            vec![7.0, 8.0, 9.0]
+        );
     }
     #[test]
     fn viz_type_all_icons_distinct() {

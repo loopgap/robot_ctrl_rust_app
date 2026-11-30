@@ -130,14 +130,15 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             .rev()
             .filter(|entry| include_direction(state, entry.direction))
             .filter(|entry| {
-                let text = format!(
-                    "{} {} {} {}",
-                    entry.timestamp,
-                    entry.channel,
-                    direction_label(entry.direction),
-                    entry.format_data()
-                );
-                contains_query(state, &text)
+                if query.is_empty() {
+                    return true;
+                }
+                entry.timestamp.to_lowercase().contains(&query)
+                    || entry.channel.to_lowercase().contains(&query)
+                    || direction_label(entry.direction)
+                        .to_lowercase()
+                        .contains(&query)
+                    || entry.format_data().to_lowercase().contains(&query)
             })
             .take(500)
             .collect();
@@ -207,8 +208,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 }
 
 fn csv_escape(value: &str) -> String {
-    let escaped = value.replace('"', "\"\"");
-    format!("\"{}\"", escaped)
+    let mut escaped = value.replace('"', "\"\"");
+    if matches!(
+        escaped.as_bytes().first(),
+        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r')
+    ) {
+        escaped.insert(0, '\'');
+    }
+    format!("\"{escaped}\"")
 }
 
 pub fn export_analysis_csv(state: &AppState) -> AppResult<PathBuf> {

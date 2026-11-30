@@ -81,6 +81,54 @@ impl Default for ModbusFrame {
 }
 
 impl ModbusFrame {
+    /// Validate the request against Modbus limits (spec 6.1-6.13) so the UI
+    /// never emits a malformed or silently-truncated frame.
+    pub fn validation_error(&self) -> Option<&'static str> {
+        if !(1..=247).contains(&self.slave_id) {
+            return Some("Slave ID must be 1..247");
+        }
+        let (quantity, max_quantity) = match self.function {
+            ModbusFunction::ReadCoils | ModbusFunction::ReadDiscreteInputs => (self.quantity, 2000),
+            ModbusFunction::ReadHoldingRegisters | ModbusFunction::ReadInputRegisters => {
+                (self.quantity, 125)
+            }
+            ModbusFunction::WriteMultipleCoils => (self.quantity, 1968),
+            ModbusFunction::WriteMultipleRegisters => {
+                return if (1..=123).contains(&self.write_values.len()) {
+                    if u32::from(self.start_address) + self.write_values.len() as u32 > 65_536 {
+                        Some("Address range exceeds 65536")
+                    } else {
+                        None
+                    }
+                } else {
+                    Some("Write 1..123 registers")
+                };
+            }
+            ModbusFunction::WriteSingleCoil | ModbusFunction::WriteSingleRegister => return None,
+        };
+        if quantity == 0 || quantity > max_quantity {
+            return Some("Quantity out of range");
+        }
+        if u32::from(self.start_address) + u32::from(quantity) > 65_536 {
+            return Some("Address range exceeds 65536");
+        }
+        None
+    }
+
+    fn clamped_quantity(&self) -> u16 {
+        match self.function {
+            ModbusFunction::ReadCoils | ModbusFunction::ReadDiscreteInputs => {
+                self.quantity.min(2000)
+            }
+            ModbusFunction::ReadHoldingRegisters | ModbusFunction::ReadInputRegisters => {
+                self.quantity.min(125)
+            }
+            ModbusFunction::WriteMultipleCoils => self.quantity.min(1968),
+            ModbusFunction::WriteMultipleRegisters => self.write_values.len().min(123) as u16,
+            ModbusFunction::WriteSingleCoil | ModbusFunction::WriteSingleRegister => 1,
+        }
+    }
+
     /// 构建 Modbus RTU 请求帧
     pub fn build_rtu_request(&self) -> Vec<u8> {
         let mut frame = Vec::new();
@@ -239,6 +287,18 @@ impl ModbusFrame {
                 data: Vec::new(),
                 is_error: true,
                 error_code: Some(data[2]),
+            });
+        }
+
+        // Write responses echo address/value or quantity and do not carry a
+        // byte-count field; only read responses (0x01..0x04) have payload data.
+        if !(0x01..=0x04).contains(&function_code) {
+            return Some(ModbusResponse {
+                slave_id,
+                function_code,
+                data: Vec::new(),
+                is_error: false,
+                error_code: None,
             });
         }
 

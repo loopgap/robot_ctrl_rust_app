@@ -123,7 +123,8 @@ impl TcpService {
                     }
                 },
                 Err(e) => {
-                    let _ = result_tx.send(Err(anyhow::anyhow!("Invalid address: {}", e)));
+                    let _ =
+                        result_tx.send(Err(anyhow::anyhow!("Invalid address {host}:{port}: {e}")));
                     return;
                 }
             };
@@ -514,7 +515,11 @@ impl ConnectionProvider for TcpService {
                     self.last_comm = Local::now().format("%H:%M:%S%.3f").to_string();
                     Ok(())
                 }
-                Err(_) => {
+                Err(mpsc::TrySendError::Full(_)) => {
+                    self.error_count += 1;
+                    Err(anyhow::anyhow!("TCP send queue full (peer not draining)"))
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
                     self.status = ConnectionStatus::Error;
                     self.error_count += 1;
                     Err(anyhow::anyhow!("Background thread disconnected"))
