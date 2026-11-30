@@ -162,6 +162,7 @@ git tag vX.Y.Z && git push origin develop --tags
 
 | 版本 | Tag | Release Notes |
 |------|-----|---------------|
+| v0.2.3 | v0.2.3 | [RELEASE_NOTES_v0.2.3.md](../release_notes/RELEASE_NOTES_v0.2.3.md) |
 | v0.2.2 | v0.2.2 | [RELEASE_NOTES_v0.2.2.md](../release_notes/RELEASE_NOTES_v0.2.2.md) |
 | v0.2.1 | v0.2.1 | [RELEASE_NOTES_v0.2.1.md](../release_notes/RELEASE_NOTES_v0.2.1.md) |
 | v0.2.0 | v0.2.0 | [RELEASE_NOTES_v0.2.0.md](../release_notes/RELEASE_NOTES_v0.2.0.md) |
