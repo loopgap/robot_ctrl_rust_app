@@ -49,6 +49,15 @@ pub fn render_loop_panel(ui: &mut egui::Ui, steps: &[LoopStep], lang: Language) 
     }
     ui.separator();
 
+    if steps.is_empty() {
+        ui.add_space(4.0);
+        ui.weak(match lang {
+            Language::Zh => "当前工具暂无闭环步骤。",
+            Language::En => "No closed-loop steps for this tool.",
+        });
+        return;
+    }
+
     let bg_card = if ui.visuals().dark_mode {
         egui::Color32::from_rgb(26, 26, 26)
     } else {

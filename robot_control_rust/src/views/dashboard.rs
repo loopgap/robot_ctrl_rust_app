@@ -12,7 +12,29 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     page_header(ui, Tr::tab_dashboard(lang), "dashboard");
 
     settings_card(ui, |ui| {
-        section_title(ui, Tr::connection_status(lang));
+        let active_status = state.active_status();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(Tr::connection_status(lang))
+                    .size(16.0)
+                    .strong(),
+            );
+            let manage = ui
+                .button(if lang == Language::Chinese {
+                    "管理连接"
+                } else {
+                    "Manage Connections"
+                })
+                .on_hover_text(if lang == Language::Chinese {
+                    "打开连接管理，配置、连接或恢复当前目标"
+                } else {
+                    "Open Connections to configure, connect, or recover the active target"
+                });
+            if manage.clicked() {
+                state.active_tab = ActiveTab::Connections;
+            }
+        });
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
             connection_card(
@@ -104,6 +126,55 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     "Connected channels / Total channels"
                 });
         });
+
+        if !active_status.is_connected() {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(
+                    RichText::new(if lang == Language::Chinese {
+                        "当前目标"
+                    } else {
+                        "Active"
+                    })
+                    .size(12.0)
+                    .color(theme.text_label),
+                );
+                ui.label(RichText::new(format!("{}", state.conn.active_conn)).strong());
+                ui.label(
+                    RichText::new(format!("{}", active_status))
+                        .size(12.0)
+                        .color(connection_status_color(active_status)),
+                );
+                if active_status == ConnectionStatus::Connecting {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(if lang == Language::Chinese {
+                            "连接进行中..."
+                        } else {
+                            "Connect in progress..."
+                        })
+                        .size(12.0)
+                        .color(theme.status_warn),
+                    );
+                } else {
+                    let recover = ui
+                        .small_button(if lang == Language::Chinese {
+                            "配置并连接"
+                        } else {
+                            "Configure & connect"
+                        })
+                        .on_hover_text(if lang == Language::Chinese {
+                            "打开连接管理，检查端口/地址后重试"
+                        } else {
+                            "Open Connections to check the port/address and retry"
+                        });
+                    if recover.clicked() {
+                        state.active_tab = ActiveTab::Connections;
+                    }
+                }
+            });
+        }
     });
 
     ui.add_space(6.0);
@@ -329,6 +400,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         section_title(ui, Tr::quick_actions(lang));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
+            let active_status = state.active_status();
+            let connecting = active_status == ConnectionStatus::Connecting;
 
             if state.is_any_connected() {
                 let btn = ui
@@ -342,6 +415,42 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     state.disconnect_active();
                     state.status_message = Tr::disconnected(lang).into();
                 }
+
+                let terminal = ui
+                    .button(if lang == Language::Chinese {
+                        "打开终端"
+                    } else {
+                        "Open Terminal"
+                    })
+                    .on_hover_text(if lang == Language::Chinese {
+                        "查看原始收发日志并发送数据"
+                    } else {
+                        "View raw TX/RX logs and send data"
+                    });
+                if terminal.clicked() {
+                    state.active_tab = ActiveTab::SerialDebug;
+                }
+            } else if connecting {
+                let _ = ui
+                    .add_enabled(
+                        false,
+                        egui::Button::new(RichText::new(Tr::connect(lang)).size(14.0)),
+                    )
+                    .on_disabled_hover_text(if lang == Language::Chinese {
+                        "连接尝试正在进行，请稍候。"
+                    } else {
+                        "A connect attempt is already in progress."
+                    });
+                ui.spinner();
+                ui.label(
+                    RichText::new(if lang == Language::Chinese {
+                        "连接中..."
+                    } else {
+                        "Connecting..."
+                    })
+                    .size(12.0)
+                    .color(theme.status_warn),
+                );
             } else {
                 let btn = ui
                     .button(RichText::new(Tr::connect(lang)).size(14.0))

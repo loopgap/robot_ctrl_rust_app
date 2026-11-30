@@ -8,6 +8,19 @@ use egui::{self, Color32, RichText, Ui};
 const CONN_LABEL_WIDTH: f32 = 140.0;
 const CONN_INPUT_WIDTH: f32 = 240.0;
 
+/// True while a background connect worker owns the active target. The status
+/// field also reports `Connecting`, but this guard closes the short window
+/// between clicking Connect and the worker updating the status.
+fn connect_in_progress(state: &AppState) -> bool {
+    match state.conn.active_conn {
+        ConnectionType::Serial | ConnectionType::Usb | ConnectionType::ModbusRtu => {
+            state.conn.serial_connect_in_progress
+        }
+        ConnectionType::Tcp | ConnectionType::ModbusTcp => state.conn.tcp_connect_in_progress,
+        ConnectionType::Udp | ConnectionType::Can | ConnectionType::CanFd => false,
+    }
+}
+
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let theme = state.theme.clone();
     let lang = state.lang();
@@ -67,53 +80,114 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
     ui.add_space(10.0);
 
-    let connected = state.active_status().is_connected();
+    let status = state.active_status();
+    let connected = status.is_connected();
+    let connecting = status == ConnectionStatus::Connecting || connect_in_progress(state);
     settings_card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.label(
+                RichText::new(if lang == Language::Chinese {
+                    "当前目标"
+                } else {
+                    "Target"
+                })
+                .size(12.0)
+                .color(theme.text_muted),
+            );
+            ui.label(RichText::new(format!("{}", state.conn.active_conn)).strong());
+
+            let (status_text, status_color) = if connecting {
+                (
+                    if lang == Language::Chinese {
+                        "连接中..."
+                    } else {
+                        "Connecting..."
+                    }
+                    .to_string(),
+                    theme.status_warn,
+                )
+            } else if connected {
+                (Tr::connected(lang).to_string(), theme.connected_color)
+            } else if status.is_error() {
+                (format!("{}", status), theme.status_error)
+            } else {
+                (Tr::disconnected(lang).to_string(), theme.disconnected_color)
+            };
+            ui.horizontal(|ui| {
+                ui.colored_label(status_color, "●");
+                ui.label(RichText::new(status_text).color(status_color).strong());
+            });
+            if connecting {
+                ui.spinner();
+            }
+        });
+
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
-            if connected {
-                if ui
+            if connecting {
+                let cancel = ui
+                    .button(if lang == Language::Chinese {
+                        "取消连接"
+                    } else {
+                        "Cancel"
+                    })
+                    .on_hover_text(if lang == Language::Chinese {
+                        "停止当前连接尝试并回到断开状态"
+                    } else {
+                        "Stop the pending connect attempt and return to disconnected"
+                    });
+                if cancel.clicked() {
+                    state.disconnect_active();
+                    state.status_message = if lang == Language::Chinese {
+                        "已取消连接".into()
+                    } else {
+                        "Connection cancelled".into()
+                    };
+                }
+            } else if connected {
+                let disconnect = ui
                     .button(
                         RichText::new(Tr::disconnect(lang))
                             .size(15.0)
                             .color(theme.status_error),
                     )
-                    .clicked()
-                {
+                    .on_hover_text(if lang == Language::Chinese {
+                        "断开当前目标并停止自动重连"
+                    } else {
+                        "Disconnect the current target and stop auto-reconnect"
+                    });
+                if disconnect.clicked() {
                     state.disconnect_active();
                     state.status_message =
                         format!("{} {}", state.conn.active_conn, Tr::disconnected(lang));
                 }
-                let (r, g, b) = state.active_status().color_rgb();
-                ui.horizontal(|ui| {
-                    ui.colored_label(Color32::from_rgb(r, g, b), "●");
-                    ui.label(
-                        RichText::new(format!("{}", state.active_status()))
-                            .color(Color32::from_rgb(r, g, b))
-                            .strong(),
-                    );
-                });
             } else {
-                if ui
+                let connect = ui
                     .button(
                         RichText::new(Tr::connect(lang))
                             .size(15.0)
                             .color(theme.accent_blue),
                     )
-                    .clicked()
-                {
+                    .on_hover_text(if lang == Language::Chinese {
+                        "使用上方配置连接当前目标"
+                    } else {
+                        "Connect the current target using the settings above"
+                    });
+                if connect.clicked() {
                     match state.connect_active() {
                         Ok(()) => {
-                            state.status_message =
+                            state.status_message = if state.active_status().is_connected() {
                                 format!("{} {}!", state.conn.active_conn, Tr::connected(lang))
+                            } else {
+                                format!("Connecting: {}", state.conn.active_conn)
+                            }
                         }
                         Err(e) => state.report_error(format!("{}: {}", Tr::error_label(lang), e)),
                     }
                 }
-                ui.horizontal(|ui| {
-                    ui.colored_label(theme.disconnected_color, "○");
-                    ui.label(RichText::new(Tr::disconnected(lang)).color(theme.text_muted));
-                });
             }
 
             ui.separator();
@@ -181,6 +255,28 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 state.resume_auto_reconnect();
             }
         });
+
+        let message = state.status_message.trim();
+        if !message.is_empty() {
+            let is_error = state.active_status().is_error();
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(if lang == Language::Chinese {
+                        "状态"
+                    } else {
+                        "Status"
+                    })
+                    .size(11.0)
+                    .color(theme.text_muted),
+                );
+                ui.label(RichText::new(message).size(11.5).color(if is_error {
+                    theme.status_error
+                } else {
+                    theme.text_secondary
+                }));
+            });
+        }
     });
 }
 
@@ -208,8 +304,24 @@ fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
                     );
                 }
             });
-        if ui.button(Tr::refresh(lang)).clicked() {
+        let refresh = ui.add_enabled(
+            !state.conn.port_scan_in_progress,
+            egui::Button::new(Tr::refresh(lang)),
+        );
+        let refresh = if state.conn.port_scan_in_progress {
+            refresh.on_disabled_hover_text(if lang == Language::Chinese {
+                "端口扫描正在进行。"
+            } else {
+                "A port scan is already running."
+            })
+        } else {
+            refresh
+        };
+        if refresh.clicked() {
             state.refresh_ports();
+        }
+        if state.conn.port_scan_in_progress {
+            ui.spinner();
         }
         if state.conn.serial.config.port_name.trim().is_empty()
             && !state.conn.available_ports.is_empty()
@@ -621,13 +733,39 @@ fn show_can_config(ui: &mut Ui, state: &mut AppState) {
 
     ui.add_space(6.0);
 
-    let can_btn_text = if state.conn.can.is_running {
+    let can_running = state.conn.can.is_running;
+    let can_btn_text = if can_running {
         Tr::stop(lang).to_string()
     } else {
         Tr::start(lang).to_string()
     };
-    if ui.button(can_btn_text).clicked() {
-        state.conn.can.is_running = !state.conn.can.is_running;
+    let can_btn = ui
+        .button(can_btn_text)
+        .on_hover_text(if lang == Language::Chinese {
+            "与当前目标的连接/断开操作一致：启停 CAN/CAN FD 总线"
+        } else {
+            "Same as Connect/Disconnect for the active target: start or stop the CAN/CAN FD bus"
+        });
+    if can_btn.clicked() {
+        if can_running {
+            state.disconnect_active();
+            state.status_message = if lang == Language::Chinese {
+                "CAN 总线已停止".into()
+            } else {
+                "CAN bus stopped".into()
+            };
+        } else {
+            match state.connect_active() {
+                Ok(()) => {
+                    state.status_message = if lang == Language::Chinese {
+                        "CAN 总线已启动".into()
+                    } else {
+                        "CAN bus started".into()
+                    };
+                }
+                Err(e) => state.report_error(format!("{}: {}", Tr::error_label(lang), e)),
+            }
+        }
     }
 }
 
@@ -668,10 +806,58 @@ fn show_usb_config(ui: &mut Ui, state: &mut AppState) {
                     );
                 }
             });
-        if ui.button(Tr::refresh(lang)).clicked() {
+        let refresh = ui.add_enabled(
+            !state.conn.port_scan_in_progress,
+            egui::Button::new(Tr::refresh(lang)),
+        );
+        let refresh = if state.conn.port_scan_in_progress {
+            refresh.on_disabled_hover_text(if lang == Language::Chinese {
+                "端口扫描正在进行。"
+            } else {
+                "A port scan is already running."
+            })
+        } else {
+            refresh
+        };
+        if refresh.clicked() {
             state.refresh_ports();
         }
+        if state.conn.port_scan_in_progress {
+            ui.spinner();
+        }
+        if state.conn.serial.config.port_name.trim().is_empty()
+            && !state.conn.available_ports.is_empty()
+            && ui.button(Tr::use_first_btn(lang)).clicked()
+        {
+            state.conn.serial.config.port_name = state.conn.available_ports[0].clone();
+        }
     });
+
+    if state.conn.available_ports.is_empty() {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(if state.conn.port_scan_in_progress {
+                if lang == Language::Chinese {
+                    "正在扫描 USB CDC ACM 端口..."
+                } else {
+                    "Scanning for USB CDC ACM ports..."
+                }
+            } else {
+                Tr::no_ports_found(lang)
+            })
+            .small()
+            .color(Color32::GRAY),
+        );
+    } else if !state.conn.serial.config.port_name.trim().is_empty() {
+        let info =
+            crate::services::SerialService::get_port_info(&state.conn.serial.config.port_name);
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("Port info: {}", info))
+                .small()
+                .color(Color32::GRAY),
+        );
+    }
 }
 
 fn show_modbus_rtu_config(ui: &mut Ui, state: &mut AppState) {
@@ -702,5 +888,44 @@ fn show_modbus_rtu_config(ui: &mut Ui, state: &mut AppState) {
             Tr::baud_rate(lang),
             state.conn.serial.config.baud_rate
         ));
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        let refresh = ui.add_enabled(
+            !state.conn.port_scan_in_progress,
+            egui::Button::new(Tr::refresh_ports(lang)),
+        );
+        if state.conn.port_scan_in_progress {
+            ui.spinner();
+            ui.label(
+                RichText::new(if lang == Language::Chinese {
+                    "正在扫描串口..."
+                } else {
+                    "Scanning for ports..."
+                })
+                .small()
+                .color(Color32::GRAY),
+            );
+        }
+        if refresh.clicked() {
+            state.refresh_ports();
+        }
+        if state.conn.serial.config.port_name.trim().is_empty()
+            && !state.conn.available_ports.is_empty()
+            && ui.button(Tr::use_first_btn(lang)).clicked()
+        {
+            state.conn.serial.config.port_name = state.conn.available_ports[0].clone();
+        }
+        if state.conn.serial.config.port_name.trim().is_empty()
+            && state.conn.available_ports.is_empty()
+            && !state.conn.port_scan_in_progress
+        {
+            ui.label(
+                RichText::new(Tr::no_ports_found(lang))
+                    .small()
+                    .color(Color32::GRAY),
+            );
+        }
     });
 }

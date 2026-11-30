@@ -1,12 +1,64 @@
-use crate::app::{AppState, DisplayMode, LogDirection};
-use crate::i18n::Tr;
+use crate::app::{ActiveTab, AppState, DisplayMode, LogDirection};
+use crate::i18n::{Language, Tr};
 use crate::models::packet::parse_hex_string;
+use crate::models::ConnectionStatus;
 use crate::views::ui_kit::{page_header, settings_card};
 use egui::{self, Color32, RichText, ScrollArea, TextEdit, Ui};
+
+/// Reason a HEX send buffer cannot be converted to bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HexInputError {
+    Empty,
+    OddDigitCount,
+    InvalidCharacter,
+}
+
+impl HexInputError {
+    pub(crate) fn message(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::Empty, Language::Chinese) => "HEX 输入为空。",
+            (Self::Empty, Language::English) => "HEX input is empty.",
+            (Self::OddDigitCount, Language::Chinese) => "HEX 需要偶数个十六进制位（如 AA 01 FF）。",
+            (Self::OddDigitCount, Language::English) => {
+                "HEX needs an even number of digits (e.g. AA 01 FF)."
+            }
+            (Self::InvalidCharacter, Language::Chinese) => {
+                "HEX 含有非十六进制字符，请使用 0-9 与 A-F。"
+            }
+            (Self::InvalidCharacter, Language::English) => {
+                "HEX contains non-hex characters; use 0-9 and A-F."
+            }
+        }
+    }
+}
+
+/// Validate a HEX send buffer before conversion. Length/whitespace handling
+/// mirrors `parse_hex_string` so accepted input always yields the bytes shown.
+pub(crate) fn validate_hex_input(text: &str) -> Result<usize, HexInputError> {
+    let cleaned = text.trim().replace([' ', ','], "");
+    let digits = if cleaned.starts_with("0x") || cleaned.starts_with("0X") {
+        &cleaned[2..]
+    } else {
+        cleaned.as_str()
+    };
+    if digits.is_empty() {
+        return Err(HexInputError::Empty);
+    }
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(HexInputError::InvalidCharacter);
+    }
+    if !digits.len().is_multiple_of(2) {
+        return Err(HexInputError::OddDigitCount);
+    }
+    Ok(digits.len() / 2)
+}
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let theme = state.theme.clone();
     let lang = state.lang();
+    let active_status = state.active_status();
+    let link_ready = active_status.is_connected();
+    let connecting = active_status == ConnectionStatus::Connecting;
     page_header(ui, Tr::tab_terminal(lang), "terminal");
 
     settings_card(ui, |ui| {
@@ -57,9 +109,55 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 ui,
                 "term",
                 Tr::no_data_yet(lang),
-                "Connect and send data to see logs.",
+                if link_ready {
+                    if lang == Language::Chinese {
+                        "链路已就绪：发送数据或等待接收，原始收发帧会显示在这里。"
+                    } else {
+                        "Link ready: send data or wait for RX; raw frames appear here."
+                    }
+                } else if lang == Language::Chinese {
+                    "连接通道并发送数据后，这里会显示原始收发日志。"
+                } else {
+                    "Connect a link and send data to see raw TX/RX logs here."
+                },
                 &theme,
             );
+            ui.add_space(4.0);
+            ui.vertical_centered(|ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if lang == Language::Chinese {
+                            "打开连接管理"
+                        } else {
+                            "Open Connections"
+                        })
+                        .on_hover_text(if lang == Language::Chinese {
+                            "配置并连接当前通信通道"
+                        } else {
+                            "Configure and connect the active link"
+                        })
+                        .clicked()
+                    {
+                        state.active_tab = ActiveTab::Connections;
+                    }
+                    if !link_ready
+                        && ui
+                            .add_enabled(
+                                !state.conn.port_scan_in_progress,
+                                egui::Button::new(Tr::refresh_ports(lang)),
+                            )
+                            .on_hover_text(if lang == Language::Chinese {
+                                "重新扫描可用串口"
+                            } else {
+                                "Re-scan available serial ports"
+                            })
+                            .clicked()
+                    {
+                        state.refresh_ports();
+                    }
+                });
+            });
+            ui.add_space(6.0);
         } else {
             let display_mode = state.ui.display_mode;
             let entries = &state.log.log_entries;
@@ -152,6 +250,60 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
         ui.add_space(6.0);
 
+        let trimmed_len = state.ui.send_text.trim().len();
+        let hex_validation = if state.ui.send_hex {
+            Some(validate_hex_input(&state.ui.send_text))
+        } else {
+            None
+        };
+        let has_input = trimmed_len > 0;
+        let text_send_len = state.ui.send_text.len()
+            + if !state.ui.send_hex && state.ui.send_with_newline {
+                match state.ui.newline_type.as_str() {
+                    "\\n" | "\\r" => 1,
+                    _ => 2,
+                }
+            } else {
+                0
+            };
+        let input_valid = match hex_validation {
+            Some(Ok(bytes)) => bytes > 0,
+            Some(Err(_)) => false,
+            None => has_input,
+        };
+        let can_send = link_ready && input_valid;
+        let send_tip = if !link_ready {
+            if connecting {
+                if lang == Language::Chinese {
+                    "连接仍在进行中，请稍候。"
+                } else {
+                    "Connection is still in progress."
+                }
+            } else if active_status.is_error() {
+                if lang == Language::Chinese {
+                    "链路错误，请打开连接管理查看状态。"
+                } else {
+                    "Link error; open Connections to review the status."
+                }
+            } else if lang == Language::Chinese {
+                "没有可用链路，请先在连接管理中建立连接。"
+            } else {
+                "No active link. Connect in Connections first."
+            }
+        } else if let Some(Err(err)) = hex_validation {
+            err.message(lang)
+        } else if !has_input {
+            if lang == Language::Chinese {
+                "请输入要发送的数据。"
+            } else {
+                "Enter data to send."
+            }
+        } else if lang == Language::Chinese {
+            "按 Enter 或点击发送。"
+        } else {
+            "Press Enter or click Send."
+        };
+
         ui.horizontal_wrapped(|ui| {
             let hint = if state.ui.send_hex {
                 Tr::hex_hint(lang)
@@ -167,12 +319,90 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             let enter_pressed =
                 response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
-            if ui
-                .button(RichText::new(Tr::send(lang)).size(13.0))
-                .clicked()
-                || enter_pressed
-            {
+            let send_btn = ui.add_enabled(
+                can_send,
+                egui::Button::new(RichText::new(Tr::send(lang)).size(13.0)),
+            );
+            let send_btn = if can_send {
+                send_btn.on_hover_text(send_tip)
+            } else {
+                send_btn.on_disabled_hover_text(send_tip)
+            };
+
+            if send_btn.clicked() || (enter_pressed && can_send) {
                 send_data(state);
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if !link_ready {
+                if connecting {
+                    ui.spinner();
+                }
+                ui.label(
+                    RichText::new(send_tip)
+                        .size(11.5)
+                        .color(if active_status.is_error() {
+                            theme.status_error
+                        } else {
+                            theme.status_warn
+                        }),
+                );
+                if ui
+                    .small_button(if lang == Language::Chinese {
+                        "打开连接管理"
+                    } else {
+                        "Open Connections"
+                    })
+                    .clicked()
+                {
+                    state.active_tab = ActiveTab::Connections;
+                }
+            } else if let Some(Err(err)) = hex_validation {
+                ui.label(
+                    RichText::new(format!("HEX: {}", err.message(lang)))
+                        .size(11.5)
+                        .color(theme.status_error),
+                );
+            } else if !has_input {
+                ui.label(
+                    RichText::new(if lang == Language::Chinese {
+                        "等待输入；发送按钮在输入有效后启用。"
+                    } else {
+                        "Waiting for input; Send enables when the buffer is valid."
+                    })
+                    .size(11.5)
+                    .color(theme.text_muted),
+                );
+            } else if let Some(Ok(bytes)) = hex_validation {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {}",
+                        if lang == Language::Chinese {
+                            "将发送"
+                        } else {
+                            "Will send"
+                        },
+                        format_bytes_short(bytes as u64)
+                    ))
+                    .size(11.5)
+                    .color(theme.text_secondary),
+                );
+            } else {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {}",
+                        if lang == Language::Chinese {
+                            "将发送"
+                        } else {
+                            "Will send"
+                        },
+                        format_bytes_short(text_send_len as u64)
+                    ))
+                    .size(11.5)
+                    .color(theme.text_secondary),
+                );
             }
         });
 
@@ -187,7 +417,25 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 if quick.trim().is_empty() {
                     continue;
                 }
-                if ui.button(quick.as_str()).clicked() {
+                let quick_hex_ok = !state.ui.send_hex || validate_hex_input(&quick).is_ok();
+                let quick_enabled = link_ready && quick_hex_ok;
+                let quick_btn = ui.add_enabled(quick_enabled, egui::Button::new(quick.as_str()));
+                let quick_btn = if quick_enabled {
+                    quick_btn
+                } else if !link_ready {
+                    quick_btn.on_disabled_hover_text(if lang == Language::Chinese {
+                        "没有可用链路。"
+                    } else {
+                        "No active link."
+                    })
+                } else {
+                    quick_btn.on_disabled_hover_text(if lang == Language::Chinese {
+                        "快捷指令不是有效的 HEX 数据。"
+                    } else {
+                        "Quick command is not valid HEX."
+                    })
+                };
+                if quick_btn.clicked() {
                     send_text_payload(state, &quick);
                 }
             }
@@ -249,7 +497,13 @@ fn send_payload_internal(state: &mut AppState, text: &str, lang: crate::i18n::La
     }
 
     let data = if state.ui.send_hex {
-        parse_hex_string(text)
+        match validate_hex_input(text) {
+            Ok(_) => parse_hex_string(text),
+            Err(err) => {
+                state.status_message = Tr::send_error(err.message(lang), lang);
+                return;
+            }
+        }
     } else {
         let mut bytes = text.as_bytes().to_vec();
         if state.ui.send_with_newline {
@@ -385,5 +639,46 @@ mod tests {
         // Non-printable bytes should be handled gracefully
         let result = format_data_with_mode(&[0x00, 0x01, 0xFF], DisplayMode::Ascii);
         assert!(!result.is_empty());
+    }
+
+    #[test]
+    fn validate_hex_accepts_spaces_commas_and_prefix() {
+        assert_eq!(validate_hex_input("AA 01 ff"), Ok(3));
+        assert_eq!(validate_hex_input("0xAA,BB"), Ok(2));
+        assert_eq!(validate_hex_input(" 0X0A "), Ok(1));
+        assert_eq!(
+            parse_hex_string("0xAA,BB"),
+            vec![0xAA, 0xBB],
+            "validator and parser must agree on accepted input"
+        );
+    }
+
+    #[test]
+    fn validate_hex_rejects_empty_and_malformed() {
+        assert_eq!(validate_hex_input(""), Err(HexInputError::Empty));
+        assert_eq!(validate_hex_input("   "), Err(HexInputError::Empty));
+        assert_eq!(validate_hex_input("0x"), Err(HexInputError::Empty));
+        assert_eq!(validate_hex_input("A"), Err(HexInputError::OddDigitCount));
+        assert_eq!(validate_hex_input("AAA"), Err(HexInputError::OddDigitCount));
+        assert_eq!(
+            validate_hex_input("GG"),
+            Err(HexInputError::InvalidCharacter)
+        );
+        assert_eq!(
+            validate_hex_input("AA ZZ"),
+            Err(HexInputError::InvalidCharacter)
+        );
+    }
+
+    #[test]
+    fn hex_error_messages_are_bilingual() {
+        for err in [
+            HexInputError::Empty,
+            HexInputError::OddDigitCount,
+            HexInputError::InvalidCharacter,
+        ] {
+            assert!(!err.message(Language::English).is_empty());
+            assert!(!err.message(Language::Chinese).is_empty());
+        }
     }
 }

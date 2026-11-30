@@ -108,7 +108,26 @@ fn resolve_docs_url() -> String {
         .unwrap_or_else(|| DOCS_FALLBACK_URL.to_string())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// 消费 Ctrl+Tab / Ctrl+Shift+Tab，返回 `Some(true)` 表示切换到下一个工具。
+///
+/// 必须先匹配带 Shift 的变体：egui 的修饰键匹配会忽略多余的 Shift。
+fn consume_tool_cycle_shortcut(input: &mut egui::InputState) -> Option<bool> {
+    let mut previous_modifiers = egui::Modifiers::COMMAND;
+    previous_modifiers.shift = true;
+    let previous_tool = egui::KeyboardShortcut::new(previous_modifiers, egui::Key::Tab);
+    if input.consume_shortcut(&previous_tool) {
+        return Some(false);
+    }
+
+    let next_tool = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Tab);
+    if input.consume_shortcut(&next_tool) {
+        return Some(true);
+    }
+
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum ActiveTool {
     At32BootEntry,
     Checksum,
@@ -124,92 +143,149 @@ enum ActiveTool {
     RegexWorkbench,
 }
 
+/// 工具元数据：工具顺序、持久化键、图标与双语文案的唯一来源。
+///
+/// 数组顺序同时决定菜单/选择器的排列和 Ctrl+Tab 循环顺序；`storage_key`
+/// 会写入用户偏好文件，不得随意改动。
+struct ToolMeta {
+    tool: ActiveTool,
+    storage_key: &'static str,
+    icon: ToolIconKind,
+    label_zh: &'static str,
+    label_en: &'static str,
+}
+
+const TOOL_META: &[ToolMeta] = &[
+    ToolMeta {
+        tool: ActiveTool::At32BootEntry,
+        storage_key: "at32_boot_entry",
+        icon: ToolIconKind::At32Boot,
+        label_zh: "AT32 Bootloader",
+        label_en: "AT32 Bootloader",
+    },
+    ToolMeta {
+        tool: ActiveTool::Checksum,
+        storage_key: "checksum",
+        icon: ToolIconKind::Checksum,
+        label_zh: "校验和",
+        label_en: "Checksum",
+    },
+    ToolMeta {
+        tool: ActiveTool::Json,
+        storage_key: "json",
+        icon: ToolIconKind::Json,
+        label_zh: "JSON 工坊",
+        label_en: "JSON Workshop",
+    },
+    ToolMeta {
+        tool: ActiveTool::Log,
+        storage_key: "log",
+        icon: ToolIconKind::Log,
+        label_zh: "日志巡检",
+        label_en: "Log Inspector",
+    },
+    ToolMeta {
+        tool: ActiveTool::UrlCodec,
+        storage_key: "url_codec",
+        icon: ToolIconKind::UrlCodec,
+        label_zh: "URL 编解码",
+        label_en: "URL Codec",
+    },
+    ToolMeta {
+        tool: ActiveTool::TimeConverter,
+        storage_key: "time_converter",
+        icon: ToolIconKind::TimeConverter,
+        label_zh: "时间戳转换",
+        label_en: "Timestamp Converter",
+    },
+    ToolMeta {
+        tool: ActiveTool::Base64,
+        storage_key: "base64",
+        icon: ToolIconKind::Base64,
+        label_zh: "Base64 工坊",
+        label_en: "Base64 Workshop",
+    },
+    ToolMeta {
+        tool: ActiveTool::UuidBatch,
+        storage_key: "uuid_batch",
+        icon: ToolIconKind::UuidBatch,
+        label_zh: "UUID 批量生成",
+        label_en: "UUID Batch Generator",
+    },
+    ToolMeta {
+        tool: ActiveTool::CsvCleaner,
+        storage_key: "csv_cleaner",
+        icon: ToolIconKind::CsvCleaner,
+        label_zh: "CSV 清洗",
+        label_en: "CSV Cleaner",
+    },
+    ToolMeta {
+        tool: ActiveTool::RegexWorkbench,
+        storage_key: "regex_workbench",
+        icon: ToolIconKind::RegexWorkbench,
+        label_zh: "Regex 巡检",
+        label_en: "Regex Workbench",
+    },
+    #[cfg(feature = "jwt")]
+    ToolMeta {
+        tool: ActiveTool::JwtInspector,
+        storage_key: "jwt_inspector",
+        icon: ToolIconKind::JwtInspector,
+        label_zh: "JWT 解析",
+        label_en: "JWT Inspector",
+    },
+];
+
 impl ActiveTool {
-    fn all() -> Vec<Self> {
-        #[cfg_attr(not(feature = "jwt"), allow(unused_mut))]
-        let mut v = vec![
-            Self::At32BootEntry,
-            Self::Checksum,
-            Self::Json,
-            Self::Log,
-            Self::UrlCodec,
-            Self::TimeConverter,
-            Self::Base64,
-            Self::UuidBatch,
-            Self::CsvCleaner,
-            Self::RegexWorkbench,
-        ];
-        #[cfg(feature = "jwt")]
-        v.push(Self::JwtInspector);
-        v
+    fn all() -> impl Iterator<Item = Self> {
+        TOOL_META.iter().map(|meta| meta.tool)
+    }
+
+    fn count() -> usize {
+        TOOL_META.len()
+    }
+
+    fn meta(self) -> &'static ToolMeta {
+        TOOL_META
+            .iter()
+            .find(|meta| meta.tool == self)
+            .unwrap_or(&TOOL_META[0])
+    }
+
+    /// 按展示顺序取相邻工具，首尾循环。
+    fn adjacent(self, forward: bool) -> Self {
+        let len = TOOL_META.len();
+        let index = TOOL_META
+            .iter()
+            .position(|meta| meta.tool == self)
+            .unwrap_or(0);
+        let next = if forward {
+            (index + 1) % len
+        } else {
+            (index + len - 1) % len
+        };
+        TOOL_META[next].tool
     }
 
     fn label(self, language: Language) -> String {
-        match self {
-            Self::At32BootEntry => language.tr("AT32 Bootloader", "AT32 Bootloader"),
-            Self::Checksum => language.tr("校验和", "Checksum"),
-            Self::Json => language.tr("JSON 工坊", "JSON Workshop"),
-            Self::Log => language.tr("日志巡检", "Log Inspector"),
-            Self::UrlCodec => language.tr("URL 编解码", "URL Codec"),
-            Self::TimeConverter => language.tr("时间戳转换", "Timestamp Converter"),
-            Self::Base64 => language.tr("Base64 工坊", "Base64 Workshop"),
-            Self::UuidBatch => language.tr("UUID 批量生成", "UUID Batch Generator"),
-            Self::CsvCleaner => language.tr("CSV 清洗", "CSV Cleaner"),
-            #[cfg(feature = "jwt")]
-            Self::JwtInspector => language.tr("JWT 解析", "JWT Inspector"),
-            Self::RegexWorkbench => language.tr("Regex 巡检", "Regex Workbench"),
-        }
+        let meta = self.meta();
+        language.tr(meta.label_zh, meta.label_en)
     }
 
     pub fn icon_kind(self) -> ToolIconKind {
-        match self {
-            Self::At32BootEntry => ToolIconKind::At32Boot,
-            Self::Checksum => ToolIconKind::Checksum,
-            Self::Json => ToolIconKind::Json,
-            Self::Log => ToolIconKind::Log,
-            Self::UrlCodec => ToolIconKind::UrlCodec,
-            Self::TimeConverter => ToolIconKind::TimeConverter,
-            Self::Base64 => ToolIconKind::Base64,
-            Self::UuidBatch => ToolIconKind::UuidBatch,
-            Self::CsvCleaner => ToolIconKind::CsvCleaner,
-            #[cfg(feature = "jwt")]
-            Self::JwtInspector => ToolIconKind::JwtInspector,
-            Self::RegexWorkbench => ToolIconKind::RegexWorkbench,
-        }
+        self.meta().icon
     }
 
     fn storage_key(self) -> &'static str {
-        match self {
-            Self::At32BootEntry => "at32_boot_entry",
-            Self::Checksum => "checksum",
-            Self::Json => "json",
-            Self::Log => "log",
-            Self::UrlCodec => "url_codec",
-            Self::TimeConverter => "time_converter",
-            Self::Base64 => "base64",
-            Self::UuidBatch => "uuid_batch",
-            Self::CsvCleaner => "csv_cleaner",
-            #[cfg(feature = "jwt")]
-            Self::JwtInspector => "jwt_inspector",
-            Self::RegexWorkbench => "regex_workbench",
-        }
+        self.meta().storage_key
     }
 
     fn from_storage_key(value: &str) -> Self {
-        match value {
-            "at32_boot_entry" => Self::At32BootEntry,
-            "json" => Self::Json,
-            "log" => Self::Log,
-            "url_codec" => Self::UrlCodec,
-            "time_converter" => Self::TimeConverter,
-            "base64" => Self::Base64,
-            "uuid_batch" => Self::UuidBatch,
-            "csv_cleaner" => Self::CsvCleaner,
-            #[cfg(feature = "jwt")]
-            "jwt_inspector" => Self::JwtInspector,
-            "regex_workbench" => Self::RegexWorkbench,
-            _ => Self::Checksum,
-        }
+        TOOL_META
+            .iter()
+            .find(|meta| meta.storage_key == value)
+            .map(|meta| meta.tool)
+            .unwrap_or(Self::Checksum)
     }
 }
 
@@ -226,6 +302,7 @@ pub struct ToolSuiteApp {
     applied_ui_scale_percent: Option<u32>,
     workflow_drawer_open: bool,
     active: ActiveTool,
+    reveal_active_tool: bool,
     show_preferences: bool,
     show_about: bool,
     show_shortcuts: bool,
@@ -260,6 +337,7 @@ impl Default for ToolSuiteApp {
             applied_ui_scale_percent: None,
             workflow_drawer_open: prefs.workflow_drawer_open,
             active: ActiveTool::from_storage_key(&prefs.active_tool_key),
+            reveal_active_tool: false,
             show_preferences: false,
             show_about: false,
             show_shortcuts: false,
@@ -370,6 +448,17 @@ impl ToolSuiteApp {
 
     fn set_status(&mut self, message: impl Into<String>) {
         self.status_message = message.into();
+    }
+
+    fn set_active_tool(&mut self, tool: ActiveTool) {
+        if self.active != tool {
+            self.active = tool;
+            self.reveal_active_tool = true;
+        }
+    }
+
+    fn cycle_active_tool(&mut self, forward: bool) {
+        self.set_active_tool(self.active.adjacent(forward));
     }
 
     fn active_steps(&self) -> Vec<LoopStep> {
@@ -565,6 +654,9 @@ impl ToolSuiteApp {
     }
 
     fn render_tool_selector(&mut self, ui: &mut egui::Ui, available_width: f32) {
+        // 键盘/菜单切换后仅滚动一次，避免每帧把选择器强行拉回选中项。
+        let reveal_active = std::mem::take(&mut self.reveal_active_tool);
+
         if available_width >= 680.0 {
             egui::ScrollArea::horizontal()
                 .id_salt("tool_selector_scroll")
@@ -645,7 +737,11 @@ impl ToolSuiteApp {
                             );
 
                             if response.clicked() {
-                                self.active = tab;
+                                self.set_active_tool(tab);
+                            }
+
+                            if selected && reveal_active {
+                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
                             }
                         }
                     });
@@ -676,11 +772,10 @@ impl ToolSuiteApp {
                                     ui.visuals().text_color()
                                 };
                                 draw_tool_icon(ui.painter(), icon_r, tab.icon_kind(), color);
-                                ui.selectable_value(
-                                    &mut self.active,
-                                    tab,
-                                    tab.label(self.language),
-                                );
+                                let label = tab.label(self.language);
+                                if ui.selectable_label(self.active == tab, label).clicked() {
+                                    self.set_active_tool(tab);
+                                }
                             });
                         }
                     });
@@ -692,13 +787,20 @@ impl ToolSuiteApp {
         let language = self.language;
 
         ui.menu_button(language.tr("文件", "File"), |ui| {
-            if ui
-                .add_enabled(
-                    self.active_tool_supports_input_file(),
-                    egui::Button::new(language.tr("导入输入文件", "Open Input File")),
-                )
-                .clicked()
-            {
+            let supports_input = self.active_tool_supports_input_file();
+            let open_input = ui.add_enabled(
+                supports_input,
+                egui::Button::new(language.tr("导入输入文件", "Open Input File")),
+            );
+            let open_input = if supports_input {
+                open_input
+            } else {
+                open_input.on_disabled_hover_text(language.tr(
+                    "当前工具不支持导入输入文件",
+                    "The active tool does not accept an input file",
+                ))
+            };
+            if open_input.clicked() {
                 self.open_input_file_for_active();
                 ui.close_menu();
             }
@@ -810,12 +912,27 @@ impl ToolSuiteApp {
         });
 
         ui.menu_button(language.tr("工具", "Tools"), |ui| {
+            let next_button =
+                egui::Button::new(language.tr("下一个工具", "Next Tool")).shortcut_text("Ctrl+Tab");
+            if ui.add(next_button).clicked() {
+                self.cycle_active_tool(true);
+                ui.close_menu();
+            }
+
+            let previous_button = egui::Button::new(language.tr("上一个工具", "Previous Tool"))
+                .shortcut_text("Ctrl+Shift+Tab");
+            if ui.add(previous_button).clicked() {
+                self.cycle_active_tool(false);
+                ui.close_menu();
+            }
+
+            ui.separator();
             for tab in ActiveTool::all() {
                 if ui
                     .selectable_label(self.active == tab, tab.label(language))
                     .clicked()
                 {
-                    self.active = tab;
+                    self.set_active_tool(tab);
                     ui.close_menu();
                 }
             }
@@ -944,7 +1061,7 @@ impl ToolSuiteApp {
                         self.language.label()
                     ));
                     ui.separator();
-                    let tool_count = ActiveTool::all().len().to_string();
+                    let tool_count = ActiveTool::count().to_string();
                     ui.label(
                         language
                             .tr(
@@ -978,6 +1095,8 @@ impl ToolSuiteApp {
                     ui.separator();
                     let shortcuts = match language {
                         Language::Zh => vec![
+                            ("Ctrl+Tab", "下一个工具"),
+                            ("Ctrl+Shift+Tab", "上一个工具"),
                             ("Ctrl+O", "导入输入文件"),
                             ("Ctrl+Shift+S", "另存为结果"),
                             ("Ctrl+K", "清空当前工具"),
@@ -985,6 +1104,8 @@ impl ToolSuiteApp {
                             ("F1", "打开快捷键窗口"),
                         ],
                         Language::En => vec![
+                            ("Ctrl+Tab", "Next tool"),
+                            ("Ctrl+Shift+Tab", "Previous tool"),
                             ("Ctrl+O", "Open input file"),
                             ("Ctrl+Shift+S", "Save output as"),
                             ("Ctrl+K", "Clear active tool"),
@@ -1025,6 +1146,11 @@ impl ToolSuiteApp {
         if ctx.input_mut(|i| i.consume_shortcut(&clear_shortcut)) {
             self.clear_active_tool();
             self.set_status(self.language.tr("已清空当前工具", "Cleared active tool"));
+        }
+
+        // 先匹配 Ctrl+Shift+Tab：egui 的修饰键匹配会忽略多余的 Shift。
+        if let Some(forward) = ctx.input_mut(consume_tool_cycle_shortcut) {
+            self.cycle_active_tool(forward);
         }
 
         let mut language_modifiers = egui::Modifiers::COMMAND;
@@ -1088,7 +1214,7 @@ impl eframe::App for ToolSuiteApp {
                                 .tr("Rust Tools Suite · 中文", "Rust Tools Suite · English"),
                         );
                     });
-                    let tool_count = ActiveTool::all().len().to_string();
+                    let tool_count = ActiveTool::count().to_string();
                     ui.colored_label(
                         ACCENT_COLOR,
                         self.language
@@ -1174,8 +1300,14 @@ impl eframe::App for ToolSuiteApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{responsive_mode, ActiveTool, ResponsiveMode, WIDE_LAYOUT_MIN_WIDTH};
+    use super::{
+        consume_tool_cycle_shortcut, responsive_mode, ActiveTool, ResponsiveMode, TOOL_META,
+        WIDE_LAYOUT_MIN_WIDTH,
+    };
+    use crate::i18n::Language;
     use crate::icons::ToolIconKind;
+    use eframe::egui;
+    use std::collections::HashSet;
 
     #[test]
     fn test_responsive_mode_breakpoints() {
@@ -1191,6 +1323,107 @@ mod tests {
         for tool in ActiveTool::all() {
             let icon = tool.icon_kind();
             assert_ne!(icon, ToolIconKind::Generic);
+        }
+    }
+
+    #[test]
+    fn test_active_tool_metadata_is_complete_and_consistent() {
+        let mut tools = HashSet::new();
+        let mut storage_keys = HashSet::new();
+
+        for meta in TOOL_META {
+            assert!(tools.insert(meta.tool), "duplicate tool metadata");
+            assert!(
+                storage_keys.insert(meta.storage_key),
+                "duplicate storage key {}",
+                meta.storage_key
+            );
+            assert!(!meta.label_zh.is_empty());
+            assert!(!meta.label_en.is_empty());
+            assert_ne!(meta.icon, ToolIconKind::Generic);
+
+            assert_eq!(meta.tool.icon_kind(), meta.icon);
+            assert_eq!(meta.tool.storage_key(), meta.storage_key);
+            assert_eq!(ActiveTool::from_storage_key(meta.storage_key), meta.tool);
+            assert!(!meta.tool.label(Language::Zh).is_empty());
+            assert!(!meta.tool.label(Language::En).is_empty());
+        }
+
+        assert_eq!(ActiveTool::count(), TOOL_META.len());
+        assert_eq!(ActiveTool::all().count(), TOOL_META.len());
+        #[cfg(feature = "jwt")]
+        assert_eq!(ActiveTool::count(), 11);
+        #[cfg(not(feature = "jwt"))]
+        assert_eq!(ActiveTool::count(), 10);
+        assert_eq!(
+            ActiveTool::from_storage_key("unknown-tool"),
+            ActiveTool::Checksum
+        );
+    }
+
+    #[test]
+    fn test_tool_order_and_storage_keys_are_stable() {
+        // 顺序决定菜单/选择器和 Ctrl+Tab 循环；键写入用户偏好，均需保持稳定。
+        let keys: Vec<&str> = ActiveTool::all().map(|tool| tool.storage_key()).collect();
+        #[cfg_attr(not(feature = "jwt"), allow(unused_mut))]
+        let mut expected = vec![
+            "at32_boot_entry",
+            "checksum",
+            "json",
+            "log",
+            "url_codec",
+            "time_converter",
+            "base64",
+            "uuid_batch",
+            "csv_cleaner",
+            "regex_workbench",
+        ];
+        #[cfg(feature = "jwt")]
+        expected.push("jwt_inspector");
+
+        assert_eq!(keys, expected);
+    }
+
+    #[test]
+    fn test_tool_cycle_shortcut_matching() {
+        fn run(modifiers: egui::Modifiers) -> (Option<bool>, bool) {
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            });
+            let result = ctx.input_mut(consume_tool_cycle_shortcut);
+            let tab_left_for_widgets = ctx.input(|i| i.key_pressed(egui::Key::Tab));
+            let _ = ctx.end_pass();
+            (result, tab_left_for_widgets)
+        }
+
+        // 普通 Tab 保持给焦点/文本控件，不被工具切换吞掉。
+        assert_eq!(run(egui::Modifiers::default()), (None, true));
+        assert_eq!(run(egui::Modifiers::COMMAND), (Some(true), false));
+
+        let mut previous_modifiers = egui::Modifiers::COMMAND;
+        previous_modifiers.shift = true;
+        assert_eq!(run(previous_modifiers), (Some(false), false));
+    }
+
+    #[test]
+    fn test_tool_navigation_wraps_in_display_order() {
+        let order: Vec<ActiveTool> = ActiveTool::all().collect();
+        assert!(order.len() >= 2);
+
+        for (index, tool) in order.iter().enumerate() {
+            assert_eq!(tool.adjacent(true), order[(index + 1) % order.len()]);
+            assert_eq!(
+                tool.adjacent(false),
+                order[(index + order.len() - 1) % order.len()]
+            );
         }
     }
 }
