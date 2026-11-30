@@ -818,16 +818,20 @@ impl RobotControlApp {
         }
 
         let clear_shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::L);
-        if ctx.input_mut(|i| i.consume_shortcut(&clear_shortcut)) {
-            self.state.log.log_entries.clear();
-            self.state.status_message = Tr::logs_cleared(self.state.lang()).into();
-        }
 
+        // Match Shift+COMMAND+L first. egui's logical shortcut matching
+        // permits extra modifiers, so clearing logs first would consume the
+        // language shortcut as plain COMMAND+L.
         let mut lang_modifiers = egui::Modifiers::COMMAND;
         lang_modifiers.shift = true;
         let language_shortcut = egui::KeyboardShortcut::new(lang_modifiers, egui::Key::L);
         if ctx.input_mut(|i| i.consume_shortcut(&language_shortcut)) {
             self.state.language = self.state.language.toggle();
+        }
+
+        if ctx.input_mut(|i| i.consume_shortcut(&clear_shortcut)) {
+            self.state.log.log_entries.clear();
+            self.state.status_message = Tr::logs_cleared(self.state.lang()).into();
         }
 
         let sidebar_shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::B);
@@ -1853,6 +1857,32 @@ mod tests {
         let (color, pulse) = sim_dot.unwrap();
         assert_eq!(color, app.state.theme.status_warn);
         assert!(pulse);
+    }
+
+    #[test]
+    fn test_shift_command_l_toggles_language_without_clearing_logs() {
+        let ctx = egui::Context::default();
+        let mut modifiers = egui::Modifiers::COMMAND;
+        modifiers.shift = true;
+        ctx.begin_pass(egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::L,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        });
+
+        let mut app = RobotControlApp::new();
+        app.state.log.add_info_log("keep me");
+        let before = app.state.language;
+        app.handle_shortcuts(&ctx);
+
+        assert_ne!(app.state.language, before);
+        assert_eq!(app.state.log.len(), 1);
+        let _ = ctx.end_pass();
     }
 
     #[test]
