@@ -955,10 +955,7 @@ fn show_canopen_standard(ui: &mut Ui, state: &mut AppState) {
         // PDO 列表
         let mut remove_idx = None;
         let mut send_commands: Vec<(String, u16, Vec<u8>)> = Vec::new();
-        let pdo_count = state.protocol.canopen_pdo_configs.len();
-
-        for pdo_idx in 0..pdo_count {
-            let pdo = &state.protocol.canopen_pdo_configs[pdo_idx];
+        for (pdo_idx, pdo) in state.protocol.canopen_pdo_configs.iter().enumerate() {
             let total_bits = pdo.total_bits();
             let total_bytes = pdo.total_bytes();
             let dir_color = if pdo.direction == PdoDirection::Transmit {
@@ -981,12 +978,9 @@ fn show_canopen_standard(ui: &mut Ui, state: &mut AppState) {
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            RichText::new(format!(
-                                "{}  ",
-                                state.protocol.canopen_pdo_configs[pdo_idx].direction
-                            ))
-                            .color(dir_color)
-                            .strong(),
+                            RichText::new(format!("{}  ", pdo.direction))
+                                .color(dir_color)
+                                .strong(),
                         );
                         ui.label(RichText::new(&pdo_name).strong().size(12.5));
                         ui.separator();
@@ -1024,7 +1018,7 @@ fn show_canopen_standard(ui: &mut Ui, state: &mut AppState) {
                                 ui.end_row();
 
                                 let mut bit_off = 0u32;
-                                for m in &state.protocol.canopen_pdo_configs[pdo_idx].mappings {
+                                for m in &pdo.mappings {
                                     ui.label(
                                         RichText::new(&m.name).size(10.5).color(theme.status_info),
                                     );
@@ -1057,8 +1051,7 @@ fn show_canopen_standard(ui: &mut Ui, state: &mut AppState) {
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button(bi(lang, "Send", "发送")).clicked() {
                             let values: Vec<f64> = (0..mappings_count).map(|_| 0.0).collect();
-                            let frame = state.protocol.canopen_pdo_configs[pdo_idx]
-                                .build_from_values(&values);
+                            let frame = pdo.build_from_values(&values);
                             send_commands.push((
                                 format!("PDO/{}", pdo_name),
                                 frame.cob_id,
@@ -1067,8 +1060,7 @@ fn show_canopen_standard(ui: &mut Ui, state: &mut AppState) {
                         }
                         if ui.small_button(bi(lang, "Copy Frame", "复制帧")).clicked() {
                             let values: Vec<f64> = (0..mappings_count).map(|_| 0.0).collect();
-                            let frame = state.protocol.canopen_pdo_configs[pdo_idx]
-                                .build_from_values(&values);
+                            let frame = pdo.build_from_values(&values);
                             ui.ctx().copy_text(format!(
                                 "ID=0x{:03X} DATA={}",
                                 frame.cob_id,

@@ -185,8 +185,11 @@ fn show_builder(ui: &mut Ui, state: &mut AppState, theme: &crate::views::ui_kit:
                     .max_height(220.0)
                     .id_salt("builder_fields_scroll")
                     .show(ui, |ui| {
-                        let fields_len = state.protocol.packet_templates[idx].fields.len();
-                        for fi in 0..fields_len {
+                        for (fi, field) in state.protocol.packet_templates[idx]
+                            .fields
+                            .iter_mut()
+                            .enumerate()
+                        {
                             egui::Frame::new()
                                 .fill(theme.bg_card)
                                 .corner_radius(6.0)
@@ -195,66 +198,46 @@ fn show_builder(ui: &mut Ui, state: &mut AppState, theme: &crate::views::ui_kit:
                                 .show(ui, |ui| {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
-                                        ui.checkbox(
-                                            &mut state.protocol.packet_templates[idx].fields[fi]
-                                                .enabled,
-                                            "",
-                                        );
+                                        ui.checkbox(&mut field.enabled, "");
                                         ui.add(
-                                            egui::TextEdit::singleline(
-                                                &mut state.protocol.packet_templates[idx].fields
-                                                    [fi]
-                                                    .name,
-                                            )
-                                            .desired_width(90.0),
+                                            egui::TextEdit::singleline(&mut field.name)
+                                                .desired_width(90.0),
                                         );
 
-                                        let ft = state.protocol.packet_templates[idx].fields[fi]
-                                            .field_type;
+                                        let ft = field.field_type;
                                         egui::ComboBox::from_id_salt(format!("ft_{}", fi))
                                             .selected_text(format!("{}", ft))
                                             .width(90.0)
                                             .show_ui(ui, |ui| {
                                                 for &t in FieldType::all() {
                                                     ui.selectable_value(
-                                                        &mut state.protocol.packet_templates[idx]
-                                                            .fields[fi]
-                                                            .field_type,
+                                                        &mut field.field_type,
                                                         t,
                                                         format!("{}", t),
                                                     );
                                                 }
                                             });
 
-                                        let en = state.protocol.packet_templates[idx].fields[fi]
-                                            .endianness;
+                                        let en = field.endianness;
                                         egui::ComboBox::from_id_salt(format!("en_{}", fi))
                                             .selected_text(format!("{}", en))
                                             .width(55.0)
                                             .show_ui(ui, |ui| {
                                                 ui.selectable_value(
-                                                    &mut state.protocol.packet_templates[idx]
-                                                        .fields[fi]
-                                                        .endianness,
+                                                    &mut field.endianness,
                                                     Endianness::Little,
                                                     "LE",
                                                 );
                                                 ui.selectable_value(
-                                                    &mut state.protocol.packet_templates[idx]
-                                                        .fields[fi]
-                                                        .endianness,
+                                                    &mut field.endianness,
                                                     Endianness::Big,
                                                     "BE",
                                                 );
                                             });
 
                                         ui.add(
-                                            egui::TextEdit::singleline(
-                                                &mut state.protocol.packet_templates[idx].fields
-                                                    [fi]
-                                                    .value_str,
-                                            )
-                                            .desired_width(110.0),
+                                            egui::TextEdit::singleline(&mut field.value_str)
+                                                .desired_width(110.0),
                                         );
 
                                         if ui.button(Tr::remove_btn(lang)).clicked() {

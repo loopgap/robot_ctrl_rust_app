@@ -457,9 +457,9 @@ impl RobotControlApp {
                                         egui::Align2::LEFT_TOP,
                                         text,
                                         if selected {
-                                            font_tokens.button.clone()
+                                            font_tokens.button
                                         } else {
-                                            font_tokens.body.clone()
+                                            font_tokens.body
                                         },
                                         text_color,
                                     );
@@ -742,7 +742,7 @@ impl RobotControlApp {
                                 text_pos,
                                 egui::Align2::LEFT_TOP,
                                 text,
-                                font_tokens.button.clone(),
+                                font_tokens.button,
                                 fg_color,
                             );
 
