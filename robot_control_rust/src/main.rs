@@ -79,6 +79,16 @@ impl RobotControlApp {
         self.state.repaint_interval_ms()
     }
 
+    fn sync_motion_options(&self, ctx: &egui::Context) {
+        ctx.style_mut(|style| {
+            style.animation_time = if self.state.reduced_motion() {
+                0.0
+            } else {
+                1.0 / 12.0
+            };
+        });
+    }
+
     fn effective_repaint_interval_ms(&self, ctx: &egui::Context) -> u64 {
         let (minimized, focused) = ctx.input(|i| (i.viewport().minimized, i.viewport().focused));
         let mut interval = self.repaint_interval_ms();
@@ -776,7 +786,10 @@ impl RobotControlApp {
     fn render_active_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         // Continuous non-linear cubic Bézier page transition (ease-out curve)
         const TRANSITION_DURATION: f64 = 0.20; // 200ms
-        let (eased, in_transition) = if let Some(start) = self.tab_transition_start {
+        let (eased, in_transition) = if self.state.reduced_motion() {
+            self.tab_transition_start = None;
+            (1.0, false)
+        } else if let Some(start) = self.tab_transition_start {
             let elapsed = ctx.input(|i| i.time) - start;
             if elapsed < TRANSITION_DURATION {
                 ctx.request_repaint();
@@ -1368,9 +1381,14 @@ impl RobotControlApp {
 
 impl eframe::App for RobotControlApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.sync_motion_options(ctx);
         if self.state.active_tab != self.previous_tab {
             self.previous_tab = self.state.active_tab;
-            self.tab_transition_start = Some(ctx.input(|i| i.time));
+            self.tab_transition_start = if self.state.reduced_motion() {
+                None
+            } else {
+                Some(ctx.input(|i| i.time))
+            };
         }
 
         self.ensure_theme(ctx);
@@ -1883,6 +1901,85 @@ mod tests {
         assert_ne!(app.state.language, before);
         assert_eq!(app.state.log.len(), 1);
         let _ = ctx.end_pass();
+    }
+
+    #[test]
+    fn test_ui_matrix_high_contrast_updates_custom_theme_and_egui_visuals() {
+        let ctx = egui::Context::default();
+        let mut app = RobotControlApp::new();
+
+        for dark_mode in [true, false] {
+            for high_contrast in [false, true] {
+                app.state.dark_mode = dark_mode;
+                app.state.high_contrast = high_contrast;
+                app.state.rebuild_theme();
+                // This is the invalidation used by the preferences checkboxes.
+                app.applied_dark_mode = None;
+
+                let base = if dark_mode {
+                    views::ui_kit::AppTheme::dark()
+                } else {
+                    views::ui_kit::AppTheme::light()
+                };
+                let expected = if high_contrast {
+                    base.high_contrast()
+                } else {
+                    base
+                };
+                assert_eq!(app.state.theme.text_primary, expected.text_primary);
+                assert_eq!(app.state.theme.border, expected.border);
+
+                app.ensure_theme(&ctx);
+                let visuals = ctx.style().visuals.clone();
+                assert_eq!(visuals.override_text_color, Some(expected.text_primary));
+                assert_eq!(visuals.panel_fill, expected.bg_dark);
+                assert_eq!(
+                    visuals.widgets.inactive.fg_stroke.color,
+                    expected.text_primary
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_ui_matrix_optimized_motion_skips_active_tab_transition() {
+        let ctx = egui::Context::default();
+        let mut app = RobotControlApp::new();
+        app.state.active_tab = ActiveTab::Connections;
+        app.state.ui.motion_level_idx = 3;
+        app.tab_transition_start = Some(0.0);
+        app.sync_motion_options(&ctx);
+        assert!(ctx.style().animation_time <= 0.0);
+
+        ctx.begin_pass(egui::RawInput {
+            time: Some(0.1),
+            ..Default::default()
+        });
+        egui::CentralPanel::default().show(&ctx, |ui| {
+            app.render_active_tab(ui, &ctx);
+        });
+        let _ = ctx.end_pass();
+
+        assert_eq!(app.tab_transition_start, None);
+
+        app.state.ui.motion_level_idx = 2;
+        app.sync_motion_options(&ctx);
+        assert!(ctx.style().animation_time > 0.0);
+    }
+
+    #[test]
+    fn test_ui_matrix_motion_labels_follow_language() {
+        for (lang, expected) in [
+            (
+                Language::English,
+                ["Extreme", "Standard", "Native", "Optimized"],
+            ),
+            (Language::Chinese, ["极致", "标准", "原生", "优化"]),
+        ] {
+            for (idx, expected) in expected.into_iter().enumerate() {
+                assert_eq!(RobotControlApp::motion_level_label(lang, idx), expected);
+            }
+        }
     }
 
     #[test]

@@ -337,6 +337,10 @@ impl AppState {
         self.performance_profile().repaint_interval_ms
     }
 
+    pub fn reduced_motion(&self) -> bool {
+        self.ui.motion_level_idx == 3
+    }
+
     fn trim_vec<T>(items: &mut Vec<T>, max_len: usize) {
         if items.len() > max_len {
             items.drain(..items.len() - max_len);
@@ -2358,6 +2362,22 @@ mod tests {
         assert_eq!(s2.ui.update_check_timeout_ms, 2600);
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_ui_matrix_optimized_motion_reduces_scheduled_work() {
+        let mut state = AppState::new();
+        state.ui.motion_level_idx = 2;
+        let native = state.performance_profile();
+        assert!(!state.reduced_motion());
+
+        state.ui.motion_level_idx = 3;
+        let optimized = state.performance_profile();
+        assert!(state.reduced_motion());
+        assert_eq!(state.repaint_interval_ms(), 66);
+        assert!(optimized.repaint_interval_ms > native.repaint_interval_ms);
+        assert!(optimized.background_task_interval_ms > native.background_task_interval_ms);
+        assert!(optimized.max_chart_points < native.max_chart_points);
     }
 
     #[test]

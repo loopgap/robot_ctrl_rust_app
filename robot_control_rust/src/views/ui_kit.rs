@@ -402,6 +402,26 @@ pub fn contrast_ratio(c1: Color32, c2: Color32) -> f32 {
 }
 
 // Reusable UI Components (available for view integration)
+fn animate_status_color(
+    anim: &mut crate::app::animation::AnimationManager,
+    current_time: f64,
+    key: String,
+    target: Color32,
+    reduce_motion: bool,
+) -> Color32 {
+    if reduce_motion {
+        return target;
+    }
+    anim.animate_color(
+        key,
+        target,
+        target,
+        DurationTokens::standard().normal,
+        EasingTokens::standard(),
+        current_time,
+    )
+}
+
 #[allow(dead_code, clippy::too_many_arguments)]
 /// Animated status badge with smooth color transition.
 pub fn status_badge(
@@ -418,14 +438,12 @@ pub fn status_badge(
     } else {
         theme.status_error
     };
-    let durations = DurationTokens::standard();
-    let color = anim.animate_color(
+    let color = animate_status_color(
+        anim,
+        current_time,
         format!("badge_{}", key),
         target_color,
-        target_color,
-        durations.normal,
-        EasingTokens::standard(),
-        current_time,
+        ui.ctx().style().animation_time <= 0.0,
     );
     let tokens = FontTokens::default_tokens();
     ui.horizontal(|ui| {
@@ -449,14 +467,12 @@ pub fn status_dot(
     } else {
         theme.disconnected_color
     };
-    let durations = DurationTokens::standard();
-    let color = anim.animate_color(
+    let color = animate_status_color(
+        anim,
+        current_time,
         format!("dot_{}", key),
         target_color,
-        target_color,
-        durations.normal,
-        EasingTokens::standard(),
-        current_time,
+        ui.ctx().style().animation_time <= 0.0,
     );
     ui.colored_label(color, "●");
 }
@@ -1476,6 +1492,25 @@ mod tests {
         assert!((d.slow - 0.30).abs() < f32::EPSILON);
         assert!((d.slower - 0.50).abs() < f32::EPSILON);
     }
+    #[test]
+    fn ui_matrix_reduced_motion_bypasses_in_progress_status_animation() {
+        let mut anim = crate::app::animation::AnimationManager::new();
+        let initial = Color32::from_rgb(255, 0, 0);
+        let previous_target = Color32::from_rgb(0, 0, 255);
+        let target = Color32::from_rgb(0, 255, 0);
+        anim.animate_color(
+            "dot_status".into(),
+            previous_target,
+            initial,
+            1.0,
+            crate::app::animation::Easing::Linear,
+            0.0,
+        );
+
+        let color = animate_status_color(&mut anim, 0.1, "dot_status".into(), target, true);
+        assert_eq!(color, target);
+    }
+
     #[test]
     fn app_theme_dark_and_light_not_identical() {
         let dark = AppTheme::dark();
