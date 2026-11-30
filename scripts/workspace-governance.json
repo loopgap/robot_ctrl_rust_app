@@ -18,6 +18,7 @@
       "integrations",
       "LICENSE",
       "README.md",
+      "TASK_BOARD.md",
       "release_notes",
       "robot_control_rust",
       "route.md",

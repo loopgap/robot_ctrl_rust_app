@@ -19,6 +19,16 @@ ignore = [
 
   # ttf-parser v0.25.1: unmaintained (accesskit -> eframe 0.31)
   "RUSTSEC-2026-0192",
+
+  # rmcp 1.6.0: advisory applies to Streamable HTTP clients. This workspace
+  # enables only server/macros/transport-io for robot_control_mcp --stdio.
+  # Revisit before enabling HTTP transport or upgrading rmcp.
+  "RUSTSEC-2026-0462",
+
+  # chrono 0.4.44: unmaintained, no safe upgrade or known vulnerability.
+  # DateTime<Local> is used by public serde models; migrate with explicit
+  # serialization compatibility coverage rather than as an audit quick fix.
+  "RUSTSEC-2026-0543",
 ]
 
 [licenses]

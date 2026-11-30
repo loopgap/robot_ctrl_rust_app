@@ -17,4 +17,16 @@ ignore = [
     # ttf-parser v0.25.1: unmaintained — transitive via accesskit -> eframe 0.31.
     # Re-evaluate on egui upgrade.
     "RUSTSEC-2026-0192",
+
+    # rmcp 1.6.0: unbounded buffering is limited to Streamable HTTP clients.
+    # This workspace enables only server/macros/transport-io and exposes the
+    # separate robot_control_mcp --stdio server; no HTTP client is built.
+    # Remove this exception before enabling HTTP transport or on rmcp upgrade.
+    "RUSTSEC-2026-0462",
+
+    # chrono 0.4.44: unmaintained, with no safe upgrade or known vulnerability.
+    # DateTime<Local> is part of public models and their serde representation;
+    # replacing it requires a dedicated compatibility migration, not an audit
+    # suppression-driven rewrite. Re-evaluate during that migration.
+    "RUSTSEC-2026-0543",
 ]
