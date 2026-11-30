@@ -535,4 +535,100 @@ mod tests {
         s.disconnect();
         assert_eq!(s.status, ConnectionStatus::Disconnected);
     }
+
+    // ── 回环集成测试：仅使用 127.0.0.1 与 std 网络 ────────────────────────
+    // 服务绑定 ephemeral 端口（local_port = 0），对端从数据报源地址学习
+    // 回程地址；所有等待都有界，不使用固定端口。
+
+    const LOOPBACK_DEADLINE: Duration = Duration::from_secs(3);
+
+    fn wait_for(mut condition: impl FnMut() -> bool, deadline: Duration) -> bool {
+        let end = std::time::Instant::now() + deadline;
+        while std::time::Instant::now() < end {
+            if condition() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        condition()
+    }
+
+    #[test]
+    fn udp_bound_service_loopback_roundtrip_via_channel() {
+        let peer = UdpSocket::bind(("127.0.0.1", 0)).expect("bind loopback peer");
+        peer.set_read_timeout(Some(LOOPBACK_DEADLINE))
+            .expect("peer read timeout");
+        let peer_addr = peer.local_addr().expect("peer addr");
+
+        let mut service = UdpService {
+            local_addr: "127.0.0.1".into(),
+            local_port: 0,
+            remote_addr: peer_addr.ip().to_string(),
+            remote_port: peer_addr.port(),
+            ..Default::default()
+        };
+        service.bind().expect("bind loopback service");
+        assert!(service.is_connected());
+
+        service
+            .send_default(b"hello-udp")
+            .expect("queue default datagram");
+        assert_eq!(service.bytes_sent, 9);
+
+        let mut buf = [0u8; 64];
+        let (n, service_addr) = peer.recv_from(&mut buf).expect("peer receives datagram");
+        assert_eq!(&buf[..n], b"hello-udp");
+        assert!(service_addr.ip().is_loopback());
+
+        peer.send_to(b"pong-udp", service_addr).expect("peer reply");
+
+        let mut received = Vec::new();
+        let got_reply = wait_for(
+            || {
+                received.extend(service.try_read_raw());
+                received.len() >= 8
+            },
+            LOOPBACK_DEADLINE,
+        );
+        assert!(got_reply, "no loopback reply before deadline");
+        assert_eq!(received, b"pong-udp".to_vec());
+        assert_eq!(service.bytes_received, 8);
+        assert_eq!(service.last_recv_from, peer_addr.to_string());
+
+        let close_started = std::time::Instant::now();
+        service.disconnect();
+        assert!(
+            close_started.elapsed() < Duration::from_secs(4),
+            "UDP close should be bounded"
+        );
+        assert_eq!(service.status, ConnectionStatus::Disconnected);
+        assert!(!service.is_connected());
+    }
+
+    #[test]
+    fn udp_send_to_explicit_loopback_address() {
+        let peer = UdpSocket::bind(("127.0.0.1", 0)).expect("bind loopback peer");
+        peer.set_read_timeout(Some(LOOPBACK_DEADLINE))
+            .expect("peer read timeout");
+        let peer_addr = peer.local_addr().expect("peer addr");
+
+        let mut service = UdpService {
+            local_addr: "127.0.0.1".into(),
+            local_port: 0,
+            ..Default::default()
+        };
+        service.bind().expect("bind loopback service");
+        service
+            .send_to(b"explicit", &peer_addr.to_string())
+            .expect("queue explicit datagram");
+        assert_eq!(service.bytes_sent, 8);
+
+        let mut buf = [0u8; 32];
+        let (n, source) = peer.recv_from(&mut buf).expect("peer receives datagram");
+        assert_eq!(&buf[..n], b"explicit");
+        assert!(source.ip().is_loopback());
+
+        service.disconnect();
+        assert_eq!(service.status, ConnectionStatus::Disconnected);
+    }
 }

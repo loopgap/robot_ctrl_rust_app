@@ -794,4 +794,112 @@ mod tests {
         let display = format!("{}", s.status);
         assert!(!display.is_empty());
     }
+
+    // ── 回环集成测试：仅使用 127.0.0.1 与 std 网络 ────────────────────────
+    // 对端端口由 bind(0) 动态分配，所有等待都有界，不使用固定端口。
+
+    const LOOPBACK_DEADLINE: Duration = Duration::from_secs(3);
+
+    fn wait_for(mut condition: impl FnMut() -> bool, deadline: Duration) -> bool {
+        let end = std::time::Instant::now() + deadline;
+        while std::time::Instant::now() < end {
+            if condition() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        condition()
+    }
+
+    #[test]
+    fn tcp_client_loopback_roundtrip_then_peer_close() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback listener");
+        let port = listener.local_addr().expect("listener addr").port();
+
+        let server = thread::spawn(move || {
+            let (mut peer, _) = listener.accept().expect("accept loopback client");
+            peer.set_read_timeout(Some(LOOPBACK_DEADLINE)).ok();
+            peer.set_write_timeout(Some(LOOPBACK_DEADLINE)).ok();
+            let mut request = [0u8; 4];
+            peer.read_exact(&mut request).expect("read client request");
+            assert_eq!(&request, b"ping");
+            peer.write_all(b"pong").expect("write loopback response");
+            peer.flush().expect("flush loopback response");
+            // Close the connection so the client worker observes FIN.
+            peer.shutdown(Shutdown::Both).ok();
+        });
+
+        let mut service = TcpService {
+            host: "127.0.0.1".into(),
+            port,
+            ..Default::default()
+        };
+        service
+            .connect_client()
+            .expect("connect to loopback listener");
+        assert!(service.is_connected());
+        assert!(!service.is_server);
+
+        service.send_data(b"ping").expect("queue request");
+        assert_eq!(service.bytes_sent, 4);
+
+        let mut received = Vec::new();
+        let got_response = wait_for(
+            || {
+                received.extend(service.try_read_raw());
+                received.len() >= 4
+            },
+            LOOPBACK_DEADLINE,
+        );
+        assert!(got_response, "no loopback response before deadline");
+        assert_eq!(received, b"pong".to_vec());
+        assert_eq!(service.bytes_received, 4);
+
+        // Peer close must surface as a worker error, not a hang or spin.
+        assert!(
+            wait_for(|| !service.is_connected(), LOOPBACK_DEADLINE),
+            "client did not observe peer close before deadline"
+        );
+        assert!(service.send_data(b"x").is_err());
+        assert_eq!(service.status, ConnectionStatus::HardwareFault);
+
+        let disconnect_started = std::time::Instant::now();
+        service.disconnect();
+        assert!(
+            disconnect_started.elapsed() < Duration::from_secs(4),
+            "disconnect after peer close should be bounded"
+        );
+        assert_eq!(service.status, ConnectionStatus::HardwareFault);
+
+        server.join().expect("loopback server thread");
+    }
+
+    #[test]
+    fn tcp_client_connect_refusal_fails_bounded() {
+        // Discover a currently free loopback port, then release it so the
+        // connect attempt is refused instead of timing out.
+        let probe = TcpListener::bind(("127.0.0.1", 0)).expect("probe bind");
+        let port = probe.local_addr().expect("probe addr").port();
+        drop(probe);
+
+        let mut service = TcpService {
+            host: "127.0.0.1".into(),
+            port,
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let err = service
+            .connect_client()
+            .expect_err("closed loopback port must refuse");
+        assert!(
+            started.elapsed() < CONNECT_TIMEOUT,
+            "refused connect should fail before the connect timeout, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(service.status, ConnectionStatus::Error);
+        assert!(
+            err.to_string().contains("TCP connect failed"),
+            "unexpected error: {err}"
+        );
+    }
 }
