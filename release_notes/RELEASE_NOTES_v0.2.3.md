@@ -49,8 +49,8 @@
   Passed with formatting, Clippy, 2280 debug/release tests, release builds, and rustdoc.
 - [x] Local release artifact smoke checks completed
   Windows installer and portable ZIP generated from the final release binaries; SHA-256 checks passed.
-- [ ] GitHub release workflow verifies uploaded artifacts and checksums
-  Pending the tag-triggered Release workflow; the published result will be recorded after completion.
+- [x] GitHub release workflow verifies uploaded artifacts and checksums
+  Release run 46618367026 completed successfully; all four release assets were downloaded and verified against checksums-sha256.txt.
 
 ## Migration Notes
 

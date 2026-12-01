@@ -18,7 +18,6 @@
 | 任务 | 优先级 | 阻塞/说明 |
 |---|---|---|
 | 真实串口/Modbus/TCP 断线重连验证 | 高 | 需要真实设备或外部可控对端；回环测试已完成，不冒充硬件验证 |
-| 正式 Release 与远端资产验证 | 低 | `v0.2.3` 仍为本地 stage tag；只有明确发布时才推 tag 并验证远端资产 |
 | MCP 与 GUI 实时状态桥接 | 中 | 当前是独立 stdio 进程；只有明确需要实时联动时才设计 IPC |
 | 物理 CAN 后端 | 中 | 产品决策；当前明确为软件模拟，不添加伪后端 |
 | 后台任务/连接编排继续拆分 | 低 | 偏好模型已去重；下一步先评估调用边界，避免只移动代码 |
@@ -37,11 +36,13 @@
 | 快捷键冲突修复 | Shift+Ctrl+L 先于 Ctrl+L 消费；新增测试确认切换语言且日志不清空 |
 | UI 验证矩阵收尾 | `3e10d47`；高对比度、双语标签和 reduced-motion 回归测试通过 |
 | 本地 CI/CD 与安全门禁 | preflight、11 个 feature 组合、actionlint、Go 测试、audit/deny 全通过；安装器与便携 ZIP 的 SHA-256 校验通过 |
+| v0.2.3 正式发布 | Release run `46618367026` 全通过；4 个发布资产已下载并通过 SHA-256 复验；Release 非 draft/prerelease |
 | 依赖安全修复 | 定向升级 cookie/rustls/rustls-webpki/url/webpki-roots/tokio 及两个 yanked 包；stdio-only rmcp 与 chrono 例外均有书面边界 |
 
 ## 变更记录
 
 - 2026-11-30：建立看板；启动偏好模型去重和 TCP/UDP 回环测试。
 - 2026-11-30：偏好模型与回环测试完成；全量验证 2275 passed；记录 UI 矩阵剩余项。
+- 2026-12-01：`v0.2.3` 已指向 `d33ee46c72` 并推送；Release run `46618367026` 的 tag 校验、质量门禁、Windows/Linux/macOS 构建和发布全部成功。5 个 Release 文件已下载，4 个资产的 SHA-256 均通过；发布说明与索引回填最终证据。
 - 2026-12-01：本地完整交付门禁完成：登记 `TASK_BOARD.md` 以通过 workspace guard；定向升级 8 项有修复版本的漏洞依赖及 Tokio unsound，并清除两个 yanked 包；stdio-only rmcp advisory 例外有明确边界。`cargo audit` 0 漏洞、`cargo deny check` 通过。`go run . preflight`、11 个 CI feature 组合、actionlint、Go 测试、Windows 安装器/便携 ZIP 及 SHA-256 校验通过。`release-sync --strict` 仅报告既有 `v0.2.3` 为本地 stage tag；不推 tag、不发布 Release。
 - 2026-12-01：UI 矩阵完成：高对比度四种 dark/light × contrast 组合通过；Optimized(3) 清除/不创建标签页过渡，66ms 重绘档位保持不变，`Style::animation_time = 0` 同步到 egui，状态色 reduced-motion 直接返回目标色；中英文四档动效标签通过。主代理修正 egui 0.31 不支持 `Options::reduce_motion` 的实现后，`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（2280 passed）及 no-jwt check 全部通过。真实串口/Modbus/TCP 断线重连仍为硬件/外部对端专属待办。
