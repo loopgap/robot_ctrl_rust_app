@@ -26,6 +26,9 @@
 - CAN/CAN FD and EtherCAT CoE are labeled as software frame builders/recorders, with no physical CAN backend.
 - MCP is documented and wired as the separate `robot_control_mcp --stdio` binary; the misleading GUI start/stop, port, and token controls were removed.
 - Tools suite tool count is computed from the active feature set instead of hard-coded.
+- Twelve application pages share centralized navigation metadata; connection progress, cancellation, HEX validation, and tool keyboard cycling provide clearer operator feedback.
+- Preference loading preserves environment API keys and in-progress inputs while retaining the legacy flat JSON format; UI scaling supports 80–250% and Optimized mode reduces animation work.
+- Dependency advisories and yanked packages were remediated with targeted lockfile updates; audit exceptions are documented for the stdio-only MCP server and the chrono compatibility boundary.
 
 ## Fixes
 
@@ -38,16 +41,16 @@
 
 ## Verification
 
-- [x] `cargo test --workspace` — 2243 passed, 0 failed
+- [x] `cargo test --workspace` — 2280 passed, 0 failed
 - [x] `cargo clippy --workspace --all-targets -- -D warnings` — clean
 - [x] `cargo fmt --all -- --check` — clean
 - [x] Docs cross-checked against the current menus, connection enum, MCP binary, and protocol pages
-- [ ] ./scripts/windows/task.ps1 preflight
-  Not run in this local stage (PowerShell/Go toolchain unavailable).
-- [ ] Local release artifact smoke checks completed
-  Not run; this is a stage tag, not a release.
+- [x] ./scripts/windows/task.ps1 preflight
+  Passed with formatting, Clippy, 2280 debug/release tests, release builds, and rustdoc.
+- [x] Local release artifact smoke checks completed
+  Windows installer and portable ZIP generated from the final release binaries; SHA-256 checks passed.
 - [ ] GitHub release workflow verifies uploaded artifacts and checksums
-  Not run; no release was published.
+  Pending the tag-triggered Release workflow; the published result will be recorded after completion.
 
 ## Migration Notes
 
