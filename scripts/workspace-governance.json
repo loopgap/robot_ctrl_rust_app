@@ -103,6 +103,7 @@
       "Cargo.toml"
     ],
     "workspaceMembers": [
+      "crates/desktop_ui",
       "robot_control_rust",
       "rust_tools_suite"
     ]

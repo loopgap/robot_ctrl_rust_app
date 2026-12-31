@@ -2,7 +2,7 @@
 
 `rust_tools_suite` 是当前工作区唯一保留的聚合式桌面工具目录，统一提供 11 款高频工具、响应式布局、文件导入导出、双语与闭环流程面板。
 
-> 默认特性为 `gui + jwt`（11 款工具，含 JWT 解析工坊）；使用 `--no-default-features --features gui` 关闭 `jwt` 后为 10 款（不含 JWT 解析工坊）。
+> 默认启用 `gui`、`jwt` 和 `gpui`，提供 11 款工具。使用 `--no-default-features --features gui` 可构建含 10 款工具的经典界面，省去 JWT 解析工坊。
 
 ## 当前能力
 
@@ -54,8 +54,15 @@ rust_tools_suite/
 
 ## 运行
 
+Windows 默认打开 GPUI 工作台。校验和、JSON、日志、URL、时间戳、Base64、CSV 和正则工具可用 `Ctrl+V` 粘贴文本或 `Ctrl+O` 打开文件。UUID 工具可粘贴 1 到 1000 的生成数量。按 `Ctrl+Enter` 运行首个操作，按 `Ctrl+C` 复制结果。
+
+选择“完整编辑器”可继续编辑当前工具的输入和结果。JWT 检查和 AT32 Bootloader 操作在完整编辑器中进行。其他平台和关闭 `gpui` 的桌面构建直接打开完整编辑器。
+
 ```bash
-cargo run --release --manifest-path rust_tools_suite/Cargo.toml
+cargo run -p rust_tools_suite
+
+# 在 Windows 默认构建中直接打开完整编辑器
+cargo run -p rust_tools_suite -- --classic
 ```
 
 ## 测试

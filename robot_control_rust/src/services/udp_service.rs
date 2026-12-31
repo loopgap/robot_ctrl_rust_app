@@ -9,12 +9,10 @@ use std::time::Duration;
 use tracing::{error, info, warn};
 
 use super::connection_provider::ConnectionProvider;
+use super::{WorkerWrite, WriteError, WriteQueue, WriteSender};
 
 /// Bound for worker→main data channel.
 const WORKER_TO_MAIN_BOUND: usize = 64;
-
-/// Bound on queued TX datagrams from the UI thread.
-const MAIN_TO_WORKER_BOUND: usize = 1024;
 
 /// Bounded join timeout for worker thread shutdown.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -46,11 +44,11 @@ pub struct UdpService {
     pub last_recv_from: String,
 
     // Communication with the background thread
-    tx: Option<mpsc::SyncSender<UdpWorkerMsg>>,
+    tx: Option<WriteSender<UdpWorkerMsg>>,
     rx: Option<mpsc::Receiver<UdpRecvData>>,
     /// Pre-allocated scratch buffer for `try_read_raw` to avoid per-call heap allocation.
     rx_scratch: Vec<u8>,
-    stop_flag: Arc<AtomicBool>,
+    worker_stop: super::WorkerStop,
     /// Set to true by the worker thread when it exits due to an I/O error.
     worker_errored: Arc<AtomicBool>,
     worker_handle: Option<thread::JoinHandle<()>>,
@@ -78,7 +76,7 @@ impl UdpService {
             tx: None,
             rx: None,
             rx_scratch: Vec::with_capacity(8192),
-            stop_flag: Arc::new(AtomicBool::new(false)),
+            worker_stop: super::WorkerStop::default(),
             worker_errored: Arc::new(AtomicBool::new(false)),
             worker_handle: None,
         }
@@ -87,6 +85,8 @@ impl UdpService {
     /// Binds the UDP socket and spawns a background worker thread for I/O.
     pub fn bind(&mut self) -> Result<()> {
         self.close();
+        self.worker_stop = super::WorkerStop::default();
+        self.worker_errored = Arc::new(AtomicBool::new(false));
         self.status = ConnectionStatus::Connecting;
 
         let addr = format!("{}:{}", self.local_addr, self.local_port);
@@ -105,15 +105,13 @@ impl UdpService {
         };
 
         // Channel for main→worker send commands
-        let (tx_to_thread, rx_from_main) = mpsc::sync_channel::<UdpWorkerMsg>(MAIN_TO_WORKER_BOUND);
+        let (tx_to_thread, rx_from_main) = WriteQueue::channel(true);
         // Bounded channel for worker→main received data
         let (tx_to_main, rx_from_thread) = mpsc::sync_channel::<UdpRecvData>(WORKER_TO_MAIN_BOUND);
 
         self.tx = Some(tx_to_thread);
         self.rx = Some(rx_from_thread);
-        self.stop_flag = Arc::new(AtomicBool::new(false));
-        self.worker_errored = Arc::new(AtomicBool::new(false));
-        let stop_flag = self.stop_flag.clone();
+        let stop_flag = self.worker_stop.flag.clone();
         let worker_errored = self.worker_errored.clone();
 
         let handle = thread::spawn(move || {
@@ -136,7 +134,7 @@ impl UdpService {
     /// Core worker loop: reads from socket, sends to main; writes from channel.
     fn worker_loop(
         socket: UdpSocket,
-        rx_from_main: mpsc::Receiver<UdpWorkerMsg>,
+        rx_from_main: Arc<WriteQueue<UdpWorkerMsg>>,
         tx_to_main: mpsc::SyncSender<UdpRecvData>,
         stop_flag: Arc<AtomicBool>,
         worker_errored: Arc<AtomicBool>,
@@ -145,9 +143,9 @@ impl UdpService {
         let remote = remote_addr.to_string();
         let mut buf = [0u8; 65535];
 
-        while !stop_flag.load(Ordering::Acquire) {
-            // Drain ALL pending send requests from the main thread
-            while let Ok(msg) = rx_from_main.try_recv() {
+        loop {
+            let stopping = stop_flag.load(Ordering::Acquire);
+            while let Some(msg) = rx_from_main.next_write(&stop_flag) {
                 let result = match &msg {
                     UdpWorkerMsg::SendDefault(data) => socket.send_to(data, &remote),
                     UdpWorkerMsg::SendTo(data, addr) => socket.send_to(data, addr),
@@ -157,6 +155,9 @@ impl UdpService {
                     worker_errored.store(true, Ordering::Release);
                     return;
                 }
+            }
+            if stopping {
+                break;
             }
 
             // Non-blocking read
@@ -187,7 +188,7 @@ impl UdpService {
 
     pub fn close(&mut self) {
         let had_error = self.worker_errored.load(Ordering::Acquire);
-        self.stop_flag.store(true, Ordering::Release);
+        self.worker_stop.flag.store(true, Ordering::Release);
         if let Some(handle) = self.worker_handle.take() {
             let join_start = std::time::Instant::now();
             let (done_tx, done_rx) = mpsc::channel();
@@ -226,36 +227,28 @@ impl UdpService {
     }
 
     pub fn send_to(&mut self, data: &[u8], addr: &str) -> Result<()> {
-        if self.worker_errored.load(Ordering::Acquire) {
-            self.status = ConnectionStatus::HardwareFault;
-            self.error_count += 1;
-            return Err(anyhow::anyhow!(
-                "UDP worker exited due to I/O error (device fault)"
-            ));
-        }
-        if let Some(tx) = &self.tx {
-            match tx.try_send(UdpWorkerMsg::SendTo(data.to_vec(), addr.to_string())) {
-                Ok(()) => {
-                    self.bytes_sent += data.len() as u64;
-                    self.last_comm = Local::now().format("%H:%M:%S%.3f").to_string();
-                    Ok(())
-                }
-                Err(mpsc::TrySendError::Full(_)) => {
-                    self.error_count += 1;
-                    Err(anyhow::anyhow!("UDP send queue full (worker not draining)"))
-                }
-                Err(mpsc::TrySendError::Disconnected(_)) => {
-                    self.status = ConnectionStatus::Error;
-                    self.error_count += 1;
-                    Err(anyhow::anyhow!("Background thread disconnected"))
-                }
-            }
-        } else {
-            Err(anyhow::anyhow!("UDP socket not bound"))
-        }
+        self.queue_write(data, |bytes| {
+            WorkerWrite::Data(UdpWorkerMsg::SendTo(bytes, addr.to_owned()))
+        })
     }
 
     pub fn send_default(&mut self, data: &[u8]) -> Result<()> {
+        self.queue_write(data, |bytes| {
+            WorkerWrite::Data(UdpWorkerMsg::SendDefault(bytes))
+        })
+    }
+
+    pub fn send_emergency_stop(&mut self) -> Result<()> {
+        self.queue_write(&super::emergency_stop_packet(), |bytes| {
+            WorkerWrite::EmergencyStop(UdpWorkerMsg::SendDefault(bytes))
+        })
+    }
+
+    fn queue_write(
+        &mut self,
+        data: &[u8],
+        message: impl FnOnce(Vec<u8>) -> WorkerWrite<UdpWorkerMsg>,
+    ) -> Result<()> {
         if self.worker_errored.load(Ordering::Acquire) {
             self.status = ConnectionStatus::HardwareFault;
             self.error_count += 1;
@@ -264,17 +257,17 @@ impl UdpService {
             ));
         }
         if let Some(tx) = &self.tx {
-            match tx.try_send(UdpWorkerMsg::SendDefault(data.to_vec())) {
+            match tx.try_send(message(data.to_vec())) {
                 Ok(()) => {
                     self.bytes_sent += data.len() as u64;
                     self.last_comm = Local::now().format("%H:%M:%S%.3f").to_string();
                     Ok(())
                 }
-                Err(mpsc::TrySendError::Full(_)) => {
+                Err(WriteError::Full) => {
                     self.error_count += 1;
                     Err(anyhow::anyhow!("UDP send queue full (worker not draining)"))
                 }
-                Err(mpsc::TrySendError::Disconnected(_)) => {
+                Err(WriteError::Disconnected | WriteError::NoPeer) => {
                     self.status = ConnectionStatus::Error;
                     self.error_count += 1;
                     Err(anyhow::anyhow!("Background thread disconnected"))
@@ -381,6 +374,24 @@ mod tests {
         let mut service = UdpService::default();
         assert!(service.send_default(b"ping").is_err());
         assert_eq!(service.status, ConnectionStatus::Disconnected);
+    }
+
+    #[test]
+    fn udp_emergency_stop_preempts_both_send_paths_and_uses_default_peer() {
+        let (tx, rx) = WriteQueue::channel(true);
+        let mut service = UdpService {
+            tx: Some(tx),
+            ..Default::default()
+        };
+        let stopped = service.worker_stop.flag.clone();
+        service.send_default(b"old").unwrap();
+        service.send_to(b"old", "127.0.0.1:8080").unwrap();
+        service.send_emergency_stop().unwrap();
+        assert!(matches!(
+            rx.next_write(&stopped),
+            Some(UdpWorkerMsg::SendDefault(packet)) if packet == super::super::emergency_stop_packet()
+        ));
+        assert!(rx.next_write(&stopped).is_none());
     }
 
     #[test]

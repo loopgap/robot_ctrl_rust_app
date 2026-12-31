@@ -1,0 +1,15 @@
+[package]
+name = "desktop_ui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+gpui = { workspace = true }
+gpui_platform_windows = { version = "0.3.0", default-features = false, features = ["d3d11"] }
+
+[lints]
+workspace = true

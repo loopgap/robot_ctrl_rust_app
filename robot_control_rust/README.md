@@ -1,7 +1,7 @@
 # Robot Control Rust
 
 > 当前目录是 workspace 成员 `robot_control_rust` 的源码目录。
-> 构建/运行建议在仓库根目录执行 `cargo run -p robot_control_rust`。
+> 在仓库根目录执行 `cargo run -p robot_control_rust --bin robot_control_rust` 启动桌面程序。
 
 > 纯 Rust 实现的工业级机器人控制与多协议调试平台
 >
@@ -67,6 +67,7 @@
 | 组件 | 版本 / 说明 |
 |------|------------|
 | Rust | 2021 Edition |
+| GPUI | 0.3（Windows 工作台） |
 | eframe / egui | 0.31 |
 | egui_plot | 0.31 |
 | serialport | 4.8+ |
@@ -149,10 +150,12 @@ robot_control_rust/
 
 ### 环境要求
 
-- Rust 1.70+ (推荐 stable)
+- Windows 默认桌面构建至少需要 Rust 1.89，当前锁定的 `smol_str 0.3.7` 声明了这一要求。本机验证环境为 Rust 1.101.0（MSVC x64）。
 - Windows / macOS / Linux
 
 ### 构建与运行
+
+Windows 默认打开 GPUI 工作台，可选择串口、查看收发记录和最近 240 个电流采样点。选择“完整工作区”可沿用当前连接和控制状态，继续调参或分析协议。其他平台和关闭 `gpui` 的桌面构建直接打开专业界面。
 
 ```powershell
 # 克隆项目
@@ -160,9 +163,12 @@ git clone <repo-url>
 cd rust_serial
 
 # Debug 构建并运行
-cargo run -p robot_control_rust
+cargo run -p robot_control_rust --bin robot_control_rust
 
-# Release 构建（体积优化 ~5.35MB）
+# 直接进入专业界面
+cargo run -p robot_control_rust --bin robot_control_rust -- --classic
+
+# Release 构建
 cargo build --release -p robot_control_rust
 ./target/release/robot_control_rust
 ```
@@ -527,7 +533,6 @@ $$u = -K_1(x_1 - r) - K_2 \dot{x}_1 - K_i \int e \, dt$$
 ```powershell
 cargo build --release
 # 输出: target/release/robot_control_rust(.exe)
-# Windows 实测 ~5.35 MB
 ```
 
 体积优化配置：`opt-level="z"` + `lto` + `codegen-units=1` + `strip` + `panic="abort"`
@@ -542,11 +547,7 @@ cargo build --release
 
 ### CI 三平台验收
 
-GitHub Actions 工作流 `.github/workflows/platform-validation.yml`：
-
-- 矩阵：`windows-latest` / `ubuntu-latest` / `macos-latest`
-- 步骤：fmt → build → test → test --release → clippy → build --release
-- 产物：每平台上传 release size 工件
+`.github/workflows/ci.yml` 在 Windows、Ubuntu 和 macOS 上运行 Clippy 与工作区测试。Windows 默认构建包含 GPUI 工作台，其他平台使用 eframe 入口。打包由 `.github/workflows/release.yml` 执行。
 
 ---
 

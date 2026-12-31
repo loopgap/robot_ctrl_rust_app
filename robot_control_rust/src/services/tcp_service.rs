@@ -10,6 +10,7 @@ use std::time::Duration;
 use tracing::{error, info, warn};
 
 use super::connection_provider::ConnectionProvider;
+use super::{WorkerWrite, WriteError, WriteQueue, WriteSender};
 
 /// Write timeout for TCP send operations (industrial: prevents UI freeze
 /// if the peer stops ACKing during a network partition).
@@ -18,10 +19,6 @@ const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Bound for worker→main data channel.
 /// Prevents unbounded memory growth if the UI thread falls behind.
 const WORKER_TO_MAIN_BOUND: usize = 64;
-
-/// Bound on queued TX writes from the UI thread. A stalled peer must not
-/// grow memory without limit.
-const MAIN_TO_WORKER_BOUND: usize = 1024;
 
 /// Timeout for connect result channel (prevents UI freeze on unreachable host).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -45,11 +42,11 @@ pub struct TcpService {
     shared_clients: Option<Arc<Mutex<Vec<String>>>>,
 
     // Communication with the background thread
-    tx: Option<mpsc::SyncSender<Vec<u8>>>,
+    tx: Option<WriteSender<Vec<u8>>>,
     rx: Option<mpsc::Receiver<Vec<u8>>>,
     /// Pre-allocated scratch buffer for `try_read_raw` to avoid per-call heap allocation.
     rx_scratch: Vec<u8>,
-    stop_flag: Arc<AtomicBool>,
+    worker_stop: super::WorkerStop,
     /// Set to true by the worker thread when it exits due to an I/O error.
     worker_errored: Arc<AtomicBool>,
     worker_handle: Option<thread::JoinHandle<()>>,
@@ -77,10 +74,16 @@ impl TcpService {
             tx: None,
             rx: None,
             rx_scratch: Vec::with_capacity(8192),
-            stop_flag: Arc::new(AtomicBool::new(false)),
+            worker_stop: super::WorkerStop::default(),
             worker_errored: Arc::new(AtomicBool::new(false)),
             worker_handle: None,
         }
+    }
+
+    pub(crate) fn begin_connect(&mut self) {
+        self.worker_stop = super::WorkerStop::default();
+        self.worker_errored = Arc::new(AtomicBool::new(false));
+        self.status = ConnectionStatus::Connecting;
     }
 
     /// Spawns a background thread for the TCP client connection.
@@ -88,12 +91,12 @@ impl TcpService {
     /// Connection result is sent back via a bounded sync_channel.
     pub fn connect_client(&mut self) -> Result<()> {
         self.disconnect();
-        self.status = ConnectionStatus::Connecting;
+        self.begin_connect();
 
         let addr_str = format!("{}:{}", self.host, self.port);
 
         // Bounded channel for main→worker data sends (try_send fails when full)
-        let (tx_to_thread, rx_from_main) = mpsc::sync_channel::<Vec<u8>>(MAIN_TO_WORKER_BOUND);
+        let (tx_to_thread, rx_from_main) = WriteQueue::channel(true);
         // Bounded channel for worker→main received data
         let (tx_to_main, rx_from_thread) = mpsc::sync_channel::<Vec<u8>>(WORKER_TO_MAIN_BOUND);
         // Bounded sync_channel for connect result
@@ -101,9 +104,7 @@ impl TcpService {
 
         self.tx = Some(tx_to_thread);
         self.rx = Some(rx_from_thread);
-        self.stop_flag = Arc::new(AtomicBool::new(false));
-        self.worker_errored = Arc::new(AtomicBool::new(false));
-        let stop_flag = self.stop_flag.clone();
+        let stop_flag = self.worker_stop.flag.clone();
         let worker_errored = self.worker_errored.clone();
 
         let host = self.host.clone();
@@ -180,7 +181,7 @@ impl TcpService {
             }
             Err(_) => {
                 // Timeout — the worker thread may still be connecting.
-                self.stop_flag.store(true, Ordering::Release);
+                self.worker_stop.flag.store(true, Ordering::Release);
                 // Bounded join: prevent UI freeze if connect hangs.
                 let (jtx, jrx) = mpsc::channel();
                 thread::spawn(move || {
@@ -202,7 +203,7 @@ impl TcpService {
     /// Accepts connections and reads/writes data, forwarding to main via channel.
     pub fn start_server(&mut self) -> Result<()> {
         self.disconnect();
-        self.status = ConnectionStatus::Connecting;
+        self.begin_connect();
         let addr = format!("{}:{}", self.host, self.port);
         let listener = match TcpListener::bind(&addr) {
             Ok(l) => {
@@ -217,15 +218,13 @@ impl TcpService {
         };
 
         // Channel for main→worker data sends
-        let (tx_to_thread, rx_from_main) = mpsc::sync_channel::<Vec<u8>>(MAIN_TO_WORKER_BOUND);
+        let (tx_to_thread, rx_from_main) = WriteQueue::channel(false);
         // Bounded channel for worker→main received data
         let (tx_to_main, rx_from_thread) = mpsc::sync_channel::<Vec<u8>>(WORKER_TO_MAIN_BOUND);
 
         self.tx = Some(tx_to_thread);
         self.rx = Some(rx_from_thread);
-        self.stop_flag = Arc::new(AtomicBool::new(false));
-        self.worker_errored = Arc::new(AtomicBool::new(false));
-        let stop_flag = self.stop_flag.clone();
+        let stop_flag = self.worker_stop.flag.clone();
         let worker_errored = self.worker_errored.clone();
 
         // Shared list of connected client addresses, updated atomically by worker
@@ -260,21 +259,24 @@ impl TcpService {
     /// Client worker: read/write loop after connection is established.
     fn client_worker_loop(
         stream: &mut TcpStream,
-        rx_from_main: mpsc::Receiver<Vec<u8>>,
+        rx_from_main: Arc<WriteQueue<Vec<u8>>>,
         tx_to_main: mpsc::SyncSender<Vec<u8>>,
         stop_flag: Arc<AtomicBool>,
         worker_errored: Arc<AtomicBool>,
     ) {
         let mut buf = [0u8; 4096];
-        while !stop_flag.load(Ordering::Acquire) {
-            // Drain ALL pending write requests from the main thread
-            while let Ok(data) = rx_from_main.try_recv() {
+        loop {
+            let stopping = stop_flag.load(Ordering::Acquire);
+            while let Some(data) = rx_from_main.next_write(&stop_flag) {
                 if let Err(e) = stream.write_all(&data) {
                     error!("TCP write error: {}", e);
                     worker_errored.store(true, Ordering::Release);
                     return;
                 }
                 let _ = stream.flush();
+            }
+            if stopping {
+                break;
             }
 
             // Non-blocking read
@@ -309,7 +311,7 @@ impl TcpService {
     /// Server worker: accept loop + read/write with active client.
     fn server_worker_loop(
         listener: TcpListener,
-        rx_from_main: mpsc::Receiver<Vec<u8>>,
+        rx_from_main: Arc<WriteQueue<Vec<u8>>>,
         tx_to_main: mpsc::SyncSender<Vec<u8>>,
         stop_flag: Arc<AtomicBool>,
         worker_errored: Arc<AtomicBool>,
@@ -318,9 +320,18 @@ impl TcpService {
         let mut current_stream: Option<TcpStream> = None;
         let mut buf = [0u8; 4096];
 
-        while !stop_flag.load(Ordering::Acquire) {
+        loop {
+            let stopping = stop_flag.load(Ordering::Acquire);
             // Poll for new connections (non-blocking listener)
-            if let Ok((stream, addr)) = listener.accept() {
+            let incoming = if stopping {
+                None
+            } else {
+                listener.accept().ok()
+            };
+            if let Some((stream, addr)) = incoming {
+                if stop_flag.load(Ordering::Acquire) {
+                    continue;
+                }
                 // Accepted sockets use timeouts, not non-blocking mode, so
                 // writes can wait for the configured write timeout.
                 stream.set_nonblocking(false).ok();
@@ -336,6 +347,8 @@ impl TcpService {
                     old.shutdown(Shutdown::Both).ok();
                 }
 
+                // The old peer's commands must never cross a client handover.
+                rx_from_main.replace_peer(true);
                 if let Ok(mut clients) = connected_clients.lock() {
                     clients.clear();
                     clients.push(addr_str.clone());
@@ -350,11 +363,12 @@ impl TcpService {
             }
 
             // Read from current stream
-            if let Some(ref mut stream) = current_stream {
+            if let Some(stream) = current_stream.as_mut().filter(|_| !stopping) {
                 match stream.read(&mut buf) {
                     Ok(0) => {
                         // Peer closed connection (FIN).
                         info!("TCP server: client disconnected (peer closed)");
+                        rx_from_main.replace_peer(false);
                         current_stream = None;
                         if let Ok(mut clients) = connected_clients.lock() {
                             clients.clear();
@@ -366,6 +380,7 @@ impl TcpService {
                             || e.kind() == std::io::ErrorKind::TimedOut => {}
                     Err(_) => {
                         // Client disconnected
+                        rx_from_main.replace_peer(false);
                         current_stream = None;
                         if let Ok(mut clients) = connected_clients.lock() {
                             clients.clear();
@@ -374,10 +389,8 @@ impl TcpService {
                 }
             }
 
-            // Drain ALL pending write requests from the main thread
-            let mut drop_count: u32 = 0;
-            while let Ok(data) = rx_from_main.try_recv() {
-                if let Some(ref mut stream) = current_stream {
+            if let Some(ref mut stream) = current_stream {
+                while let Some(data) = rx_from_main.next_write(&stop_flag) {
                     match stream.write_all(&data) {
                         Ok(()) => {
                             let _ = stream.flush();
@@ -389,26 +402,23 @@ impl TcpService {
                         {
                             // Client gone — drop it, keep server alive.
                             warn!("TCP server: write failed (client gone): {}", e);
+                            rx_from_main.replace_peer(false);
                             current_stream = None;
                             if let Ok(mut clients) = connected_clients.lock() {
                                 clients.clear();
                             }
+                            break;
                         }
                         Err(e) => {
                             error!("TCP server: write error: {}", e);
                             worker_errored.store(true, Ordering::Release);
+                            return;
                         }
                     }
-                } else {
-                    // No client connected — data is dropped. Log once per batch.
-                    drop_count += 1;
                 }
             }
-            if drop_count > 0 {
-                warn!(
-                    "TCP server: dropped {} message(s) — no client connected",
-                    drop_count
-                );
+            if stopping {
+                break;
             }
 
             thread::sleep(Duration::from_millis(1));
@@ -427,7 +437,7 @@ impl ConnectionProvider for TcpService {
 
     fn disconnect(&mut self) {
         let had_error = self.worker_errored.load(Ordering::Acquire);
-        self.stop_flag.store(true, Ordering::Release);
+        self.worker_stop.flag.store(true, Ordering::Release);
         if let Some(handle) = self.worker_handle.take() {
             let join_start = std::time::Instant::now();
             let (done_tx, done_rx) = mpsc::channel();
@@ -500,6 +510,26 @@ impl ConnectionProvider for TcpService {
     }
 
     fn send_data(&mut self, data: &[u8]) -> Result<()> {
+        self.queue_write(data, WorkerWrite::Data)
+    }
+
+    fn reset_stats(&mut self) {
+        self.bytes_sent = 0;
+        self.bytes_received = 0;
+        self.error_count = 0;
+    }
+}
+
+impl TcpService {
+    pub fn send_emergency_stop(&mut self) -> Result<()> {
+        self.queue_write(&super::emergency_stop_packet(), WorkerWrite::EmergencyStop)
+    }
+
+    fn queue_write(
+        &mut self,
+        data: &[u8],
+        message: fn(Vec<u8>) -> WorkerWrite<Vec<u8>>,
+    ) -> Result<()> {
         // Fast-fail if the worker thread already exited due to I/O error.
         if self.worker_errored.load(Ordering::Acquire) {
             self.status = ConnectionStatus::HardwareFault;
@@ -509,17 +539,21 @@ impl ConnectionProvider for TcpService {
             ));
         }
         if let Some(tx) = &self.tx {
-            match tx.try_send(data.to_vec()) {
+            match tx.try_send(message(data.to_vec())) {
                 Ok(()) => {
                     self.bytes_sent += data.len() as u64;
                     self.last_comm = Local::now().format("%H:%M:%S%.3f").to_string();
                     Ok(())
                 }
-                Err(mpsc::TrySendError::Full(_)) => {
+                Err(WriteError::Full) => {
                     self.error_count += 1;
                     Err(anyhow::anyhow!("TCP send queue full (peer not draining)"))
                 }
-                Err(mpsc::TrySendError::Disconnected(_)) => {
+                Err(WriteError::NoPeer) => {
+                    self.error_count += 1;
+                    Err(anyhow::anyhow!("TCP server has no connected client"))
+                }
+                Err(WriteError::Disconnected) => {
                     self.status = ConnectionStatus::Error;
                     self.error_count += 1;
                     Err(anyhow::anyhow!("Background thread disconnected"))
@@ -528,12 +562,6 @@ impl ConnectionProvider for TcpService {
         } else {
             Err(anyhow::anyhow!("TCP not connected"))
         }
-    }
-
-    fn reset_stats(&mut self) {
-        self.bytes_sent = 0;
-        self.bytes_received = 0;
-        self.error_count = 0;
     }
 }
 
@@ -600,6 +628,62 @@ mod tests {
         assert!(data.is_empty());
         assert_eq!(service.status, ConnectionStatus::HardwareFault);
         assert_eq!(service.error_count, 1);
+    }
+
+    #[test]
+    fn tcp_disconnect_keeps_only_explicit_emergency_packets() {
+        let mut service = TcpService::new();
+        let (tx, rx) = WriteQueue::channel(true);
+        service.tx = Some(tx);
+        let stopped = service.worker_stop.flag.clone();
+        let packet = [0xAA, 0xFF, 0x01, 0x01, 0x01, 0x55];
+        service.send_data(&packet).unwrap();
+        service.send_emergency_stop().unwrap();
+        service.send_data(b"old target").unwrap();
+        service.disconnect();
+        assert_eq!(rx.next_write(&stopped).unwrap(), packet);
+        assert_eq!(rx.next_write(&stopped), None);
+    }
+
+    #[test]
+    fn tcp_server_writes_are_bound_to_the_current_peer() {
+        let (tx, rx) = WriteQueue::channel(false);
+        let mut service = TcpService {
+            is_server: true,
+            status: ConnectionStatus::Connected,
+            tx: Some(tx),
+            ..Default::default()
+        };
+        let stopped = service.worker_stop.flag.clone();
+        assert!(service.send_emergency_stop().is_err());
+        assert!(service.send_data(b"no peer").is_err());
+        assert_eq!(service.bytes_sent, 0);
+        assert!(service.is_connected());
+
+        rx.replace_peer(true);
+        service.send_emergency_stop().unwrap();
+        service.send_data(b"first peer").unwrap();
+        rx.replace_peer(true);
+        service.send_data(b"second peer").unwrap();
+        assert_eq!(rx.next_write(&stopped).unwrap(), b"second peer");
+        assert_eq!(rx.next_write(&stopped), None);
+        rx.replace_peer(false);
+        assert!(service.send_emergency_stop().is_err());
+    }
+
+    #[test]
+    fn tcp_reconnect_replaces_the_previous_worker_fault() {
+        let mut service = TcpService::new();
+        let old_worker = service.worker_errored.clone();
+        old_worker.store(true, Ordering::Release);
+        assert!(service.try_read_raw().is_empty());
+        assert_eq!(service.status, ConnectionStatus::HardwareFault);
+        service.begin_connect();
+        assert!(service.try_read_raw().is_empty());
+        assert_eq!(service.status, ConnectionStatus::Connecting);
+        assert_eq!(service.error_count, 1);
+        service.disconnect();
+        assert_eq!(service.status, ConnectionStatus::Disconnected);
     }
 
     #[test]
@@ -812,6 +896,44 @@ mod tests {
     }
 
     #[test]
+    fn tcp_server_loopback_discards_writes_from_a_previous_peer() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut peer =
+            TcpStream::connect_timeout(&listener.local_addr().unwrap(), LOOPBACK_DEADLINE).unwrap();
+        peer.set_read_timeout(Some(LOOPBACK_DEADLINE)).unwrap();
+
+        let (tx, rx) = WriteQueue::channel(true);
+        tx.try_send(WorkerWrite::EmergencyStop(b"old".to_vec()))
+            .unwrap();
+        let (incoming, _received) = mpsc::sync_channel(1);
+        let clients = Arc::new(Mutex::new(Vec::new()));
+        let peer_list = clients.clone();
+        let owner = super::super::WorkerStop::default();
+        let stopped = owner.flag.clone();
+        let worker = thread::spawn(move || {
+            TcpService::server_worker_loop(
+                listener,
+                rx,
+                incoming,
+                stopped,
+                Arc::default(),
+                peer_list,
+            );
+        });
+        assert!(wait_for(
+            || !clients.lock().unwrap().is_empty(),
+            LOOPBACK_DEADLINE
+        ));
+        tx.try_send(WorkerWrite::Data(b"new".to_vec())).unwrap();
+        let mut received = [0u8; 3];
+        peer.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"new");
+        drop(owner);
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn tcp_client_loopback_roundtrip_then_peer_close() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback listener");
         let port = listener.local_addr().expect("listener addr").port();
@@ -872,6 +994,23 @@ mod tests {
         assert_eq!(service.status, ConnectionStatus::HardwareFault);
 
         server.join().expect("loopback server thread");
+    }
+
+    #[test]
+    fn cancelling_a_queued_connection_stops_the_worker() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut service = TcpService {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            ..Default::default()
+        };
+        service.connect_client().unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(LOOPBACK_DEADLINE)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        assert!(tx.send(service).is_ok());
+        drop(rx);
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]

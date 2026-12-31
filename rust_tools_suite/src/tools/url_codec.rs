@@ -11,7 +11,7 @@ use crate::workflow::{LoopState, LoopStep};
 /// 支持 Unicode 和特殊字符处理。
 #[derive(Default)]
 pub struct UrlCodecTool {
-    input: String,
+    pub(crate) input: String,
     output: String,
     detail: String,
     executed: bool,
@@ -34,7 +34,7 @@ impl UrlCodecTool {
     }
 
     pub fn output_text(&self) -> Option<&str> {
-        if self.output.trim().is_empty() {
+        if self.output.is_empty() {
             None
         } else {
             Some(&self.output)
@@ -198,7 +198,7 @@ impl UrlCodecTool {
         ]
     }
 
-    fn encode(&mut self, lang: Language) {
+    pub(crate) fn encode(&mut self, lang: Language) {
         self.output = urlencoding::encode(&self.input).into_owned();
         self.executed = true;
         self.verified = true;
@@ -206,7 +206,7 @@ impl UrlCodecTool {
         self.detail = lang.tr("编码成功", "Encode success");
     }
 
-    fn decode(&mut self, lang: Language) {
+    pub(crate) fn decode(&mut self, lang: Language) {
         self.executed = true;
         self.exported = false;
         match urlencoding::decode(&self.input) {
@@ -240,6 +240,14 @@ mod tests {
         t.encode(Language::En);
         assert_eq!(t.output, "hello%20world");
         assert!(t.verified);
+    }
+
+    #[test]
+    fn decoded_whitespace_can_be_exported() {
+        let mut t = tool();
+        t.load_input("%20%0A".into());
+        t.decode(Language::En);
+        assert_eq!(t.output_text(), Some(" \n"));
     }
 
     #[test]

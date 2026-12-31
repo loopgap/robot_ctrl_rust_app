@@ -5,10 +5,12 @@
 
 
 ## How was this tested
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes
-- [ ] `cargo test --workspace` — all 891+ tests pass
-- [ ] Feature matrix: `for f in "" hardware llm mcp "hardware,llm" "hardware,mcp"; do cargo check -p robot_control_rust --no-default-features ${f:+--features "$f"}; done`
-- [ ] Feature matrix: `for f in gui cli "gui,cli" "gui,jwt" full; do cargo check -p rust_tools_suite --no-default-features --features "$f"; done`
+
+- [ ] `cargo fmt --all -- --check` passes
+- [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings` passes
+- [ ] `cargo test --locked --workspace` passes
+- [ ] All 13 feature combinations in `CONTRIBUTING.md` pass `cargo check --locked` (8 robot, 5 tools)
+- [ ] `cargo test --locked -p rust_tools_suite --no-default-features --features cli` passes
 
 ## i18n checklist (if touching UI/views)
 - [ ] New user-visible strings go through `Tr::key(lang)` (robot) or `lang.tr("中文","English")` (tools)
@@ -21,5 +23,5 @@
 
 ## Release checklist (if bumping version)
 - [ ] `scripts/workspace-governance.json` required-files list is current
-- [ ] `release_notes/RELEASE_NOTES_vX.Y.Z.md` exists and validates via `rusktask release-notes validate`
+- [ ] `rusktask release-notes validate --file release_notes/RELEASE_NOTES_vX.Y.Z.md --mode release` passes
 - [ ] `release_notes/RELEASE_INDEX.md` updated via `rusktask update-release-index`

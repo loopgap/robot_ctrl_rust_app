@@ -12,8 +12,8 @@ use crate::workflow::{LoopState, LoopStep};
 /// 支持实时预览和捕获组高亮。
 #[derive(Default)]
 pub struct RegexWorkbenchTool {
-    pattern: String,
-    input: String,
+    pub(crate) pattern: String,
+    pub(crate) input: String,
     output: String,
     matched: usize,
     detail: String,
@@ -211,7 +211,7 @@ impl RegexWorkbenchTool {
         ]
     }
 
-    fn run(&mut self, lang: Language) {
+    pub(crate) fn run(&mut self, lang: Language) {
         self.executed = true;
         self.exported = false;
         self.output.clear();

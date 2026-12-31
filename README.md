@@ -15,7 +15,7 @@
 - **双系统支持 (Windows 10+ & Ubuntu 20.04+)**：在主应用与工具套件中提供无阻塞通信与带回退重试的稳健文件 I/O 与串口枚举机制。
 - **无阻塞的并发通信基架 (Non-blocking I/O)**：通过 `ConnectionProvider` 统一收拢协议层，利用 `std::sync::mpsc` 与 `thread::spawn` 将计算与通信从 UI 渲染帧中完全剥离，界面响应刷新再创新高。
 - **智能 Git 工作流**：`rusktask smart-bump` 支持 SemVer 升号、annotated tag 和发布说明草稿生成。
-- **极致性能 UI**：使用纯原生的 `egui` (即时模式渲染硬件加速) 提供流畅的实时桌面体验，减少内存占用。
+- **桌面工作台**　从 0.3.1 起，两款应用在 Windows 上默认打开 GPUI 工作台。串口监测和常用文本处理可在工作台完成。专业功能在 egui 界面中继续使用当前状态。其他平台和未启用 `gpui` 的桌面构建直接打开专业界面。
 - **统一桌面工具套件**：`rust_tools_suite` 聚合 11 款高频工具，提供双语界面、响应式布局、文件导入导出与闭环流程面板。
 - **纯 Rust 协议核心**：控制引擎的协议解析以纯 Rust 标准库实现，无外部 C 依赖，无需动态库或 FFI 桥接。
 - **高效协议解包**：基于纯 Rust 的分帧与缓冲实现，无第三方解析器或跨线程框架绑定。
@@ -27,6 +27,9 @@
 
 - `rust_tools_suite`
   聚合工具套件源码（workspace crate）。
+
+- `crates/desktop_ui`
+  两款应用共享的 GPUI 窗口与界面组件。
 
 - `docs`
   使用 `mdBook` 生成的在线交互式说明站点，覆盖安装、操作、发布与排障。
@@ -40,20 +43,19 @@
 |--------|----------|------|
 | **CI** | PR / push 到 `main`/`develop` | Workspace 校验、格式、Clippy、测试、文档全量阻断（失败即终止，不自动回推） |
 | **Security Audit** | 每周一 / 依赖变更 / 手动触发 | `cargo-audit` 与 `cargo-deny` 严格门禁 |
-| **Release** | push tag `v*` | 校验 tag 策略后发布可用资产（`robot_control_suite_*_windows_x64-setup.exe`、`robot_control_suite_*_windows_x64_portable.zip`、`robot_control_suite_*_amd64.deb`、`checksums-sha256.txt`），并同步 `release_notes/RELEASE_NOTES_vX.Y.Z.md` 到远端 Release 正文 |
+| **Release** | 推送 `v*.*.*` 标签或手动运行 | 构建 Windows 安装包和便携 ZIP、Linux DEB、macOS 双架构压缩包。预演将产物和 SHA-256 清单保存在 Actions，正式发布使用已有标签。 |
 
 ### 本地终端与交互测试
 
+Windows 默认桌面构建请使用 Rust 1.89 或更高版本。0.3.1 的本机验证环境为 Rust 1.101.0（MSVC x64）。
+
 ```powershell
 # Windows PowerShell
-.\scripts\task.ps1 check
-.\scripts\task.ps1 smart-bump -BumpPart patch
+.\scripts\task.ps1 ci-local
 
-# 在确认无误后推送分支和 tag（将触发 Release 工作流）
-.\scripts\task.ps1 smart-bump -BumpPart patch -BumpPush
-
-# 直接运行统一工具套件
-cargo run --release -p rust_tools_suite
+# 在仓库根目录分别启动桌面程序，命令末尾加 -- --classic 可直接进入专业界面
+cargo run -p robot_control_rust --bin robot_control_rust
+cargo run -p rust_tools_suite
 ```
 
 ## 失败后的建议格式与智能修复
@@ -72,21 +74,22 @@ cargo run --release -p rust_tools_suite
 
 ## 发布流程
 
-1. 在 `develop` 分支完成并通过 `.\scripts\task.ps1 preflight`。
-2. 执行 `.\scripts\task.ps1 smart-bump -BumpPart patch` 生成版本提交与 tag。
-3. 推送分支与 tag，触发 Release 工作流。
-4. 在 Release 页面验证必需资产：`robot_control_suite_*_windows_x64-setup.exe`、`robot_control_suite_*_windows_x64_portable.zip`、`robot_control_suite_*_amd64.deb`、`checksums-sha256.txt`。
+1. 在 `develop` 分支同步根 `Cargo.toml`、`Cargo.lock` 和对应版本的发布说明。
+2. 运行 `.\scripts\task.ps1 preflight`，据实填写验证记录。预演可用 `--mode draft` 检查说明结构，正式发布前按下方清单执行 `--mode release` 校验。
+3. 将通过检查的提交推送到 `develop`。运行 `gh workflow run release.yml --ref develop -f tag_name=v0.3.1 -f rehearsal=true`，按实际版本替换标签名。预演使用触发时的提交，跳过正式版和草稿发布。正式发布时，向远端推送指向已验证提交的版本标签。
+4. 在 Release 页面按下方清单核验安装包与校验文件。
 
 ## Release 发布验证清单
 
 当发布标签为 `vX.Y.Z` 时，至少完成以下核验：
 
 1. 校验 Tag 归属：发布 tag 必须可追溯到 `origin/develop`。
-2. 校验 Release Notes：存在并通过 `release_notes/RELEASE_NOTES_vX.Y.Z.md` 结构校验（通过 `./scripts/go/rusktask release-notes validate --file <path> --mode release`）。
+2. 在仓库根目录执行 `go -C scripts/go/rusktask run . release-notes validate --file ../../../release_notes/RELEASE_NOTES_vX.Y.Z.md --mode release` 校验发布说明。
 3. 校验资产完整性（**严禁发布无用源代码包，必须包含编译产物与安装程序**）：
    - `robot_control_suite_*_windows_x64-setup.exe` (Windows 安装程序)
    - `robot_control_suite_*_windows_x64_portable.zip` (Windows 免安装便携包)
    - `robot_control_suite_*_amd64.deb` (Debian/Ubuntu 安装包)
+   - `robot_control_suite_*_macos_universal.tar.gz` (macOS 压缩包)
    - `checksums-sha256.txt` (全产物 SHA256 校验和清单)
 4. 下载并对比 SHA256，确保与 `checksums-sha256.txt` 一致。
 

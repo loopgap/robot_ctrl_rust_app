@@ -1,19 +1,11 @@
 use crate::at32_boot_entry::{enter_bootloader, load_key_file};
-use clap::{Parser, Subcommand};
+use clap::Subcommand;
 use colored::*;
 use inquire::Select;
 use serialport::available_ports;
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-#[derive(Parser)]
-#[command(name = "tools_suite_cli")]
-#[command(about = "Rust Tools Suite", long_about = None)]
-pub struct Cli {
-    #[command(subcommand)]
-    pub command: Option<Commands>,
-}
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
@@ -22,6 +14,7 @@ pub enum Commands {
         #[arg(short, long)]
         port: String,
         #[arg(short, long, default_value_t = 115200)]
+        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
         baud: u32,
         /// 32-byte product key file. It is read only for this invocation.
         #[arg(long)]
@@ -33,126 +26,86 @@ pub enum Commands {
     Connect {
         #[arg(short, long)]
         port: Option<String>,
-        #[arg(short, long)]
+        #[arg(short, long, value_parser = clap::value_parser!(u32).range(1..))]
         baud: Option<u32>,
     },
+    /// List detected serial ports and report whether system logs could be checked.
     Doctor,
 }
 
-pub fn run_cli(cli: Cli) {
-    match cli.command {
-        Some(Commands::EnterBootloader {
+pub fn run_cli(command: Commands, interactive: bool) -> Result<(), String> {
+    match command {
+        Commands::EnterBootloader {
             port,
             baud,
             boot_key_file,
             nonce,
-        }) => {
-            let key = match load_key_file(&boot_key_file) {
-                Ok(key) => key,
-                Err(error) => {
-                    eprintln!("{}", error.to_string().red());
-                    return;
-                }
-            };
+        } => {
+            let key = load_key_file(&boot_key_file).map_err(|error| error.to_string())?;
             let nonce = match nonce {
-                Some(value) => match u32::from_str_radix(value.trim_start_matches("0x"), 16) {
-                    Ok(value) if value != 0 => value,
-                    _ => {
-                        eprintln!(
-                            "{}",
-                            "--nonce must be a non-zero 32-bit hexadecimal value".red()
-                        );
-                        return;
-                    }
-                },
+                Some(value) => u32::from_str_radix(value.trim_start_matches("0x"), 16)
+                    .ok()
+                    .filter(|value| *value != 0)
+                    .ok_or("--nonce must be a non-zero 32-bit hexadecimal value")?,
                 None => SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.subsec_nanos())
                     .unwrap_or(1)
                     .max(1),
             };
-            let mut device = match serialport::new(&port, baud)
+            let mut device = serialport::new(&port, baud)
                 .timeout(Duration::from_millis(80))
                 .open()
-            {
-                Ok(device) => device,
-                Err(error) => {
-                    eprintln!("{}", format!("Cannot open {port}: {error}").red());
-                    return;
-                }
-            };
-            match enter_bootloader(&mut *device, &key, nonce) {
-                Ok(()) => println!(
-                    "{}",
-                    "Bootloader entry accepted; reconnect and query STATUS before flashing."
-                        .green()
-                ),
-                Err(error) => eprintln!("{}", format!("Bootloader entry failed: {error}").red()),
-            }
+                .map_err(|error| format!("Cannot open {port}: {error}"))?;
+            enter_bootloader(&mut *device, &key, nonce)
+                .map_err(|error| format!("Bootloader entry failed: {error}"))?;
+            println!(
+                "{}",
+                "Bootloader entry accepted; reconnect and query STATUS before flashing.".green()
+            );
         }
-        Some(Commands::Connect { port, baud }) => {
+        Commands::Connect { port, baud } => {
+            if !interactive && (port.is_none() || baud.is_none()) {
+                return Err("Non-interactive connections require both --port and --baud.".into());
+            }
             println!("{}", "Starting device discovery...".cyan().bold());
             let selected_port = match port {
                 Some(p) => p,
                 None => {
-                    let ports = match available_ports() {
-                        Ok(p) => p,
-                        Err(e) => {
-                            eprintln!("{}", format!("Failed to enumerate ports: {}", e).red());
-                            println!("{}", "Check driver or run doctor.".yellow());
-                            return;
-                        }
-                    };
+                    let ports = available_ports().map_err(|error| {
+                        format!("Failed to enumerate ports: {error}. Check driver or run doctor.")
+                    })?;
 
                     if ports.is_empty() {
-                        println!("{}", "No serial ports found.".red());
-                        return;
+                        return Err("No serial ports found.".to_owned());
                     }
 
                     let mut options = Vec::new();
-                    for p in ports {
-                        let name = p.port_name;
+                    for p in &ports {
                         let mut desc = "Unknown Device".to_string();
-                        if let serialport::SerialPortType::UsbPort(info) = p.port_type {
+                        if let serialport::SerialPortType::UsbPort(info) = &p.port_type {
                             desc = format!("USB PID:{:04x} VID:{:04x}", info.pid, info.vid);
                         }
-                        options.push(format!("{} - {}", name, desc));
+                        options.push(format!("{} - {}", p.port_name, desc));
                     }
 
-                    let ans = Select::new("Select device:", options).prompt();
-
-                    match ans {
-                        Ok(choice) => choice
-                            .split(" - ")
-                            .next()
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| {
-                                println!("{}", "Port parse failed, using default".yellow());
-                                "COM1".to_string()
-                            }),
-                        Err(_) => {
-                            println!("{}", "Selection cancelled".yellow());
-                            return;
-                        }
-                    }
+                    let choice = Select::new("Select device:", options)
+                        .raw_prompt()
+                        .map_err(|error| error.to_string())?;
+                    ports[choice.index].port_name.clone()
                 }
             };
 
             let selected_baud = match baud {
                 Some(b) => b,
-                None => {
-                    let default_options = vec!["115200", "9600", "460800", "921600"];
-                    let ans = Select::new("Select baud rate:", default_options).prompt();
-                    match ans {
-                        Ok(choice) => choice.parse::<u32>().unwrap_or(115200),
-                        Err(_) => 115200,
-                    }
-                }
+                None => Select::new("Select baud rate:", vec![115200, 9600, 460800, 921600])
+                    .prompt()
+                    .map_err(|error| error.to_string())?,
             };
 
             println!(
                 "{} {} @ {} baud",
-                "Device locked:".green(),
+                "Selected device:".cyan(),
                 selected_port.bold(),
                 format!("{}", selected_baud).blue()
             );
@@ -171,114 +124,93 @@ pub fn run_cli(cli: Cli) {
                 }
                 Err(e) => {
                     pb.finish_with_message("Connection failed");
-                    eprintln!(
-                        "{}",
-                        format!("Cannot connect to {}: {}", selected_port, e).red()
-                    );
+                    return Err(format!("Cannot connect to {selected_port}: {e}"));
                 }
             }
         }
-        Some(Commands::Doctor) => {
+        Commands::Doctor => {
             println!("{}", "Troubleshooting system started...".magenta().bold());
 
-            match available_ports() {
-                Ok(ports) => {
-                    if ports.is_empty() {
-                        println!("{}", "No serial devices detected".yellow());
-                    } else {
+            let ports =
+                available_ports().map_err(|error| format!("Driver enumeration failed: {error}"));
+            if let Ok(ports) = &ports {
+                if ports.is_empty() {
+                    println!("{}", "No serial devices detected".yellow());
+                } else {
+                    println!(
+                        "{}",
+                        format!("Driver check: {} devices found", ports.len()).green()
+                    );
+                    for port in ports {
                         println!(
-                            "{}",
-                            format!("Driver check: {} devices found", ports.len()).green()
+                            "  - {} ({})",
+                            port.port_name,
+                            match port.port_type {
+                                serialport::SerialPortType::UsbPort(_) => "USB",
+                                serialport::SerialPortType::PciPort => "PCI",
+                                serialport::SerialPortType::BluetoothPort => "Bluetooth",
+                                serialport::SerialPortType::Unknown => "Unknown",
+                            }
                         );
-                        for port in &ports {
-                            println!(
-                                "  - {} ({})",
-                                port.port_name,
-                                match port.port_type {
-                                    serialport::SerialPortType::UsbPort(_) => "USB",
-                                    serialport::SerialPortType::PciPort => "PCI",
-                                    serialport::SerialPortType::BluetoothPort => "Bluetooth",
-                                    serialport::SerialPortType::Unknown => "Unknown",
-                                }
-                            );
-                        }
                     }
-                }
-                Err(e) => {
-                    eprintln!("{}", format!("Driver enumeration failed: {}", e).red());
                 }
             }
 
             println!();
-            check_system_logs();
+            println!("{}", system_log_report());
 
             println!("{}", "Check if port is occupied.".yellow());
+            return ports.map(|_| ());
         }
-        None => {
-            println!("{}", "No command, launching GUI...".cyan());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn system_log_report() -> ColoredString {
+    "System log not checked. Open Event Viewer and review Windows Logs > System.".yellow()
+}
+
+#[cfg(not(windows))]
+fn system_log_report() -> ColoredString {
+    let output = std::process::Command::new("dmesg")
+        .args(["--level=err", "-t"])
+        .output();
+    match output {
+        Ok(result) if result.status.success() => {
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            let serial_errors: Vec<_> = stdout
+                .lines()
+                .filter(|line| {
+                    let lower = line.to_lowercase();
+                    lower.contains("usb") || lower.contains("serial") || lower.contains("tty")
+                })
+                .take(5)
+                .collect();
+            if serial_errors.is_empty() {
+                "No serial errors in kernel log".green()
+            } else {
+                format!("Found kernel logs:\n  {}", serial_errors.join("\n  ")).yellow()
+            }
         }
+        Ok(_) | Err(_) => "Cannot read kernel log".yellow(),
     }
 }
 
-fn check_system_logs() {
-    println!("{}", "Checking system logs...".cyan());
+#[cfg(all(test, windows))]
+#[test]
+fn doctor_identifies_skipped_windows_log_check() {
+    assert!(system_log_report().contains("System log not checked"));
+}
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::process::Command;
-
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-Command", "echo NoLogs"])
-            .output();
-
-        match output {
-            Ok(result) => {
-                let stdout = String::from_utf8_lossy(&result.stdout);
-                if stdout.trim().is_empty() || stdout.trim() == "NoLogs" {
-                    println!("{}", "No serial-related errors found".green());
-                } else {
-                    println!("{}", "Found related logs:".yellow());
-                    for line in stdout.lines().take(5) {
-                        println!("  {}", line.trim());
-                    }
-                }
-            }
-            Err(_) => {
-                println!("{}", "Cannot read system logs".yellow());
-            }
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        use std::process::Command;
-
-        let output = Command::new("dmesg").args(["--level=err", "-t"]).output();
-
-        match output {
-            Ok(result) => {
-                let stdout = String::from_utf8_lossy(&result.stdout);
-                let serial_errors: Vec<_> = stdout
-                    .lines()
-                    .filter(|line| {
-                        let lower = line.to_lowercase();
-                        lower.contains("usb") || lower.contains("serial") || lower.contains("tty")
-                    })
-                    .take(5)
-                    .collect();
-
-                if serial_errors.is_empty() {
-                    println!("{}", "No serial errors in kernel log".green());
-                } else {
-                    println!("{}", "Found kernel logs:".yellow());
-                    for line in serial_errors {
-                        println!("  {}", line);
-                    }
-                }
-            }
-            Err(_) => {
-                println!("{}", "Cannot read kernel log".yellow());
-            }
-        }
-    }
+#[cfg(test)]
+#[test]
+fn bootloader_propagates_key_file_errors_before_connecting() {
+    let command = Commands::EnterBootloader {
+        port: "unused".to_owned(),
+        baud: 115200,
+        boot_key_file: PathBuf::new(),
+        nonce: None,
+    };
+    assert!(run_cli(command, false).is_err());
 }

@@ -12,8 +12,8 @@ use crate::workflow::{LoopState, LoopStep};
 /// 支持多种日志格式（syslog、JSON、自定义）。
 #[derive(Default)]
 pub struct LogTool {
-    input: String,
-    include_regex: String,
+    pub(crate) input: String,
+    pub(crate) include_regex: String,
     exclude_regex: String,
     output: String,
     matched_count: usize,
@@ -216,7 +216,7 @@ impl LogTool {
         ]
     }
 
-    fn execute(&mut self, lang: Language) {
+    pub(crate) fn execute(&mut self, lang: Language) {
         self.executed = true;
         self.exported = false;
 

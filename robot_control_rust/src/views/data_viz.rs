@@ -336,18 +336,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                         match ch.viz_type {
                             VizType::Line => {
                                 plot_ui.line(
-                                    Line::new(plot_pts)
-                                        .name(&ch.name)
-                                        .color(color)
-                                        .width(1.5_f32),
+                                    Line::new(&ch.name, plot_pts).color(color).width(1.5_f32),
                                 );
                             }
                             VizType::Scatter => {
                                 plot_ui.points(
-                                    Points::new(plot_pts)
-                                        .name(&ch.name)
-                                        .color(color)
-                                        .radius(2.0_f32),
+                                    Points::new(&ch.name, plot_pts).color(color).radius(2.0_f32),
                                 );
                             }
                             _ => {}
@@ -377,7 +371,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                                     .fill(color)
                             })
                             .collect();
-                        plot_ui.bar_chart(BarChart::new(bar_items).name(&ch.name).color(color));
+                        plot_ui.bar_chart(BarChart::new(&ch.name, bar_items).color(color));
                     }
                 }
             });
@@ -442,7 +436,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                                 Bar::new(center, count as f64).width(0.8).fill(color)
                             })
                             .collect();
-                        plot_ui.bar_chart(BarChart::new(bars).name(&ch.name).color(color));
+                        plot_ui.bar_chart(BarChart::new(&ch.name, bars).color(color));
                     }
                 }
             });

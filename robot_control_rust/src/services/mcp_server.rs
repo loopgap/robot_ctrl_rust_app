@@ -7,7 +7,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tracing::info;
 
 use crate::models::{ParsedPacket, RobotState};
@@ -92,9 +92,15 @@ impl RobotMcpServer {
         Self { state }
     }
 
+    async fn lock_for_request(&self) -> MutexGuard<'_, McpSharedState> {
+        let mut state = self.state.lock().await;
+        state.request_count = state.request_count.saturating_add(1);
+        state
+    }
+
     #[tool(description = "获取当前 PID 控制器参数")]
     async fn get_pid_params(&self) -> Result<CallToolResult, McpError> {
-        let s = self.state.lock().await;
+        let s = self.lock_for_request().await;
         Ok(CallToolResult::success(vec![Content::text(
             serde_json::json!({
                 "kp": s.kp,
@@ -118,19 +124,20 @@ impl RobotMcpServer {
             setpoint,
         }): Parameters<PidParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut s = self.state.lock().await;
+        let mut s = self.lock_for_request().await;
         s.kp = kp;
         s.ki = ki;
         s.kd = kd;
         s.setpoint = setpoint;
         s.status = format!("MCP set params kp={:.4} ki={:.4} kd={:.4}", kp, ki, kd);
-        s.request_count = s.request_count.saturating_add(1);
         Ok(CallToolResult::success(vec![Content::text("ok")]))
     }
 
-    #[tool(description = "Get MCP server version, mode, counters, and safety status.")]
+    #[tool(
+        description = "Get server version, mode, tool call count including this call, and safety status."
+    )]
     async fn get_server_status(&self) -> Result<CallToolResult, McpError> {
-        let s = self.state.lock().await;
+        let s = self.lock_for_request().await;
         Ok(CallToolResult::success(vec![Content::text(
             serde_json::json!({
                 "name": "robot-control-mcp",
@@ -149,31 +156,33 @@ impl RobotMcpServer {
 
     #[tool(description = "获取机器人当前状态")]
     async fn get_robot_state(&self) -> Result<CallToolResult, McpError> {
-        let s = self.state.lock().await;
-        Ok(CallToolResult::success(vec![Content::text(
-            serde_json::to_string(&s.current_state).unwrap_or_default(),
-        )]))
+        let s = self.lock_for_request().await;
+        Ok(CallToolResult::success(vec![Content::json(
+            &s.current_state,
+        )?]))
     }
 
     #[tool(description = "获取历史状态记录（最近 500 条）")]
     async fn get_state_history(&self) -> Result<CallToolResult, McpError> {
-        let s = self.state.lock().await;
-        Ok(CallToolResult::success(vec![Content::text(
-            serde_json::to_string(&s.state_history).unwrap_or_default(),
-        )]))
+        let s = self.lock_for_request().await;
+        let start = s.state_history.len().saturating_sub(500);
+        Ok(CallToolResult::success(vec![Content::json(
+            &s.state_history[start..],
+        )?]))
     }
 
     #[tool(description = "获取已解析的数据包（最近 200 条）")]
     async fn get_parsed_packets(&self) -> Result<CallToolResult, McpError> {
-        let s = self.state.lock().await;
-        Ok(CallToolResult::success(vec![Content::text(
-            serde_json::to_string(&s.parsed_packets).unwrap_or_default(),
-        )]))
+        let s = self.lock_for_request().await;
+        let start = s.parsed_packets.len().saturating_sub(200);
+        Ok(CallToolResult::success(vec![Content::json(
+            &s.parsed_packets[start..],
+        )?]))
     }
 
     #[tool(description = "获取 AI 建议的 PID 参数")]
     async fn suggest_params(&self) -> Result<CallToolResult, McpError> {
-        let s = self.state.lock().await;
+        let s = self.lock_for_request().await;
         Ok(CallToolResult::success(vec![Content::text(
             serde_json::json!({
                 "kp": s.suggested_kp,
@@ -290,6 +299,7 @@ mod tests {
         let s = state.lock().await;
         assert_eq!(s.kp, 3.0);
         assert_eq!(s.setpoint, 100.0);
+        assert_eq!(s.request_count, 1);
     }
 
     #[tokio::test]
@@ -323,13 +333,56 @@ mod tests {
             ..Default::default()
         }));
         let server = RobotMcpServer::new(state);
+        server.get_pid_params().await.unwrap();
         let result = server.get_server_status().await.unwrap();
         assert!(!result.is_error.unwrap_or(true));
         let text = result.content[0].as_text().unwrap().text.as_str();
         let status: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(status["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
         assert_eq!(status["runtime_mode"].as_str(), Some("stdio"));
+        assert_eq!(status["request_count"], 2);
         assert_eq!(status["hardware_write_enabled"].as_bool(), Some(false));
+    }
+
+    #[tokio::test]
+    async fn history_queries_return_recent_records_in_order_without_trimming_state() {
+        let state = Arc::new(Mutex::new(McpSharedState {
+            state_history: (0..502)
+                .map(|encoder_count| RobotState {
+                    encoder_count,
+                    ..Default::default()
+                })
+                .collect(),
+            parsed_packets: (0..203)
+                .map(|index| ParsedPacket {
+                    template_name: index.to_string(),
+                    fields: vec![],
+                    checksum_ok: true,
+                    raw: vec![],
+                    timestamp: String::new(),
+                })
+                .collect(),
+            ..Default::default()
+        }));
+        let server = RobotMcpServer::new(state.clone());
+        let history = server.get_state_history().await.unwrap();
+        let records: Vec<RobotState> =
+            serde_json::from_str(&history.content[0].as_text().unwrap().text).unwrap();
+        assert_eq!(records.len(), 500);
+        assert_eq!(records[0].encoder_count, 2);
+        assert_eq!(records[499].encoder_count, 501);
+
+        let packets = server.get_parsed_packets().await.unwrap();
+        let records: Vec<ParsedPacket> =
+            serde_json::from_str(&packets.content[0].as_text().unwrap().text).unwrap();
+        assert_eq!(records.len(), 200);
+        assert_eq!(records[0].template_name, "3");
+        assert_eq!(records[199].template_name, "202");
+
+        let s = state.lock().await;
+        assert_eq!(s.state_history.len(), 502);
+        assert_eq!(s.parsed_packets.len(), 203);
+        assert_eq!(s.request_count, 2);
     }
 
     #[tokio::test]

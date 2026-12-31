@@ -4,9 +4,9 @@
 
 ## 它负责什么
 
-- 这是桌面程序在缺少完整手册构建产物时使用的本地浏览器帮助页。
-- `robot_control_rust` 和 `rust_tools_suite` 点击“文档 / Documentation”时，会优先打开包内 `docs/index.html`，没有完整手册时再回退到它。
-- Windows 安装包和 portable bundle 会同时包含 `help_index.html` 与完整的 `docs/` 目录。
+- 在 `robot_control_rust` 和 `rust_tools_suite` 的完整编辑器中，点击“文档 / Documentation”会优先打开本地帮助页。
+- 本地 Windows 便携 ZIP 与 IExpress 安装包默认提供 `help_index.html` 和 `docs/`。完整手册的首页为 `docs/book/index.html`。
+- NSIS 安装包只安装两个应用及其快捷方式和卸载程序。GitHub 预演和发布对两种 Windows 包都使用 `--skip-docs`，应用可回退至在线文档。
 
 ## 它不负责什么
 
@@ -33,9 +33,10 @@
 
 程序会优先尝试以下位置：
 
-- 可执行文件同级的 `docs/index.html`
 - 可执行文件同级的 `help_index.html`
-- 仓库中的 `docs/help/index.html`
+- 可执行文件同级的 `help/index.html`
+- 可执行文件同级的 `docs/index.html`
+- 上级目录和工作目录中的帮助页与手册，包括仓库的 `docs/help/index.html`。Linux 还会检查 `/usr/share/rust-tools-suite/` 和 `/usr/share/doc/rust-tools-suite/`。
 
 如果这些都不存在，程序才会回退到 GitHub 上的文档链接。
 

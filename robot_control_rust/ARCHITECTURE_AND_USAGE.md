@@ -1,8 +1,7 @@
 # Robot Control Rust - 架构与使用文档
 
 > 项目路径：`robot_control_rust/`  
-> 目标：跨平台（Windows/macOS/Linux）机器人调试与控制 GUI（eframe/egui）  
-> 更新时间：2026-09-26
+> 跨平台机器人调试与控制 GUI（Windows、macOS、Linux）
 
 ---
 
@@ -64,7 +63,7 @@ robot_control_rust/
 ## 3. 技术栈
 
 - Rust 2021 Edition
-- GUI：`eframe 0.31` / `egui 0.31` / `egui_plot 0.31`
+- Windows 工作台使用 `GPUI 0.3`，专业界面使用 `eframe 0.31` / `egui 0.31` / `egui_plot 0.31`。
 - 串口：`serialport 4.8`
 - 数据序列化：`serde` / `serde_json`
 - 时间与日志：`chrono` / `tracing` / `tracing-subscriber`
@@ -94,7 +93,9 @@ robot_control_rust/
 
 ### 4.2 UI 组织（`src/main.rs` + `src/views/*.rs`）
 
-`main.rs` 负责全局容器与导航：
+Windows 默认启用 `gpui`，使用 `crates/desktop_ui` 的共享组件显示工作台。工作台将当前 `AppState` 交给专业界面，继续使用已有的连接、数据和控制器。指定 `--classic`、关闭 `gpui` 或在其他平台启动时直接进入专业界面。
+
+专业界面的容器与导航由 `main.rs` 管理。
 
 - 顶部：企业级 `TopBottomPanel::top("menu_bar")` 菜单栏
 - 左侧：图标导航 + 可折叠标签栏
@@ -230,7 +231,8 @@ robot_control_rust/
 
 ```powershell
 cargo build
-cargo run
+cargo run -p robot_control_rust --bin robot_control_rust
+cargo run -p robot_control_rust --bin robot_control_rust -- --classic
 cargo test
 cargo clippy --all-targets
 ```
@@ -242,10 +244,9 @@ cargo clippy --all-targets
 
 ---
 
-## 11. 闭环测试结果（当前基线）
+## 11. 验证记录
 
-> 详细测试数据请参阅各版本 `release_notes/RELEASE_NOTES_vX.Y.Z.md`，测试总量随版本增长。
-> 当前版本 v0.2.3：2243 tests passed，0 failed，0 clippy warnings。
+各项检查的执行状态见 [v0.3.1 发布说明](../release_notes/RELEASE_NOTES_v0.3.1.md#verification)。
 
 ### 11.1 质量门禁
 

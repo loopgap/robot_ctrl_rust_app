@@ -6,20 +6,6 @@ targets = []
 unmaintained = "workspace"
 yanked = "deny"
 ignore = [
-  # quick-xml 0.30 (zbus_xml, Linux a11y stack) and 0.39 (wayland-scanner
-  # proc-macro): DoS-class advisories, fix requires >=0.41 which the upstream
-  # egui 0.31 dependency trees pin below. Both parse trusted local desktop
-  # data (D-Bus introspection / Wayland protocol XML at build time) — no
-  # untrusted XML reaches these code paths. Re-evaluate on egui upgrade.
-  "RUSTSEC-2026-0194",
-  "RUSTSEC-2026-0195",
-
-  # paste v1.0.15: unmaintained (accesskit_windows -> eframe 0.31, proc-macro only)
-  "RUSTSEC-2024-0436",
-
-  # ttf-parser v0.25.1: unmaintained (accesskit -> eframe 0.31)
-  "RUSTSEC-2026-0192",
-
   # rmcp 1.6.0: advisory applies to Streamable HTTP clients. This workspace
   # enables only server/macros/transport-io for robot_control_mcp --stdio.
   # Revisit before enabling HTTP transport or upgrading rmcp.

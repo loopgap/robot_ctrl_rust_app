@@ -11,7 +11,7 @@ use crate::workflow::{LoopState, LoopStep};
 /// 支持 JSONPath 语法查询和 JSON Schema 验证。
 #[derive(Default)]
 pub struct JsonTool {
-    input: String,
+    pub(crate) input: String,
     output: String,
     executed: bool,
     verified: bool,
@@ -237,11 +237,11 @@ impl JsonTool {
         }
     }
 
-    fn format_pretty(&mut self, lang: Language) {
+    pub(crate) fn format_pretty(&mut self, lang: Language) {
         self.process_json(lang, true);
     }
 
-    fn compact(&mut self, lang: Language) {
+    pub(crate) fn compact(&mut self, lang: Language) {
         self.process_json(lang, false);
     }
 }

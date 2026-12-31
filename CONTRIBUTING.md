@@ -15,8 +15,9 @@
 |---|---|
 | Workspace members share dependencies via `[workspace.dependencies]` | `workspace-governance.json` required-files + `cargo check` |
 | Crate versions inherit from `[workspace.package]` | `rusktask resolveReleaseVersion` understands `version.workspace = true` |
-| Feature gates: `gui`/`cli`/`jwt`/`full` (tools), `hardware`/`llm`/`mcp` (robot) | CI feature-matrix job (11 combinations) |
-| `compile_error!` when no interface feature is enabled | `cargo check` with no features |
+| Feature gates: `gui`/`cli`/`jwt`/`full` (tools), `hardware`/`llm`/`mcp` (robot) | CI checks 8 robot and 5 tools combinations, then runs CLI-only tests |
+| Both Windows apps enable `gpui` by default | Windows workspace Clippy and tests |
+| `rust_tools_suite` requires `gui` or `cli` | `compile_error!` when both interfaces are disabled |
 
 ## 2. Error Handling
 
@@ -57,10 +58,10 @@
 | Rule | Enforcement |
 |---|---|
 | `cargo fmt --all -- --check` | Pre-commit + CI |
-| `cargo clippy --workspace --all-targets -- -D warnings` | Pre-commit + CI |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | CI (pre-commit also runs Clippy) |
 | Workspace clippy lints in `[workspace.lints.clippy]` | Clippy (inherited by all crates) |
-| `cargo test --workspace` — all tests pass | Pre-commit + CI |
-| Feature matrix: 11 combinations compile | CI feature-matrix job |
+| `cargo test --locked --workspace` — all tests pass | CI (pre-commit also runs tests) |
+| 13 feature combinations compile and CLI-only tests pass | CI feature-matrix job |
 | Cognitive complexity ≤ 30 per function | `clippy.toml` |
 | Function body ≤ 200 lines | `clippy.toml` |
 | Max 8 function arguments | `clippy.toml` |
@@ -77,7 +78,7 @@
 | Rule | Enforcement |
 |---|---|
 | `cargo audit` — zero errors | CI Security Audit job |
-| `cargo deny check` — zero errors | CI Security Audit job |
+| `cargo deny --locked check` — zero errors | CI Security Audit job |
 | Advisory exceptions in `.cargo/audit.toml` AND `deny.toml` must match | Pre-commit sync check |
 | Every exception needs a justification comment | **\[manual\]** review |
 | TLS verification enabled (`http.sslverify = true`) | `git config --local` |
@@ -99,7 +100,7 @@
 | Conventional Commits: `feat/fix/refactor/chore/ci(scope): description` | **\[manual\]** PR review |
 | `develop` is the integration branch; `main` is the release branch | Branch protection |
 | Tags must be on `origin/develop` (or ancestor of it) | CI `release-validate` job |
-| Release notes: `release_notes/RELEASE_NOTES_vX.Y.Z.md` must exist and validate | CI `release-validate` job |
+| Release notes: `release_notes/RELEASE_NOTES_vX.Y.Z.md` must exist and validate | Release `verify-artifacts` job |
 | `RELEASE_INDEX.md` updated via `rusktask update-release-index` | **\[manual\]** pre-release |
 | `rusktask smart-bump` only edits root `Cargo.toml` (skips `version.workspace = true`) | Go tool logic |
 
@@ -120,16 +121,16 @@ Scopes: `arch`, `error`, `i18n`, `ux`, `tools-ux`, `release`, `deps`, `git`
 
 | Job | Gate | Trigger |
 |---|---|---|
-| Workspace Governance | Root entries, required files, workspace members | push + PR |
+| Workspace Governance | Go helper tests, process files, root entries and required files | push + PR |
 | Format Check | `cargo fmt --all -- --check` | push + PR |
-| Clippy (3 OS) | `cargo clippy --workspace --all-targets -- -D warnings` | push + PR |
-| Test (3 OS) | `cargo test --workspace` | push + PR |
-| Feature Matrix | 11 feature combinations compile | push + PR |
-| Docs | `cargo doc --workspace --no-deps` | push + PR |
-| Release Smoke | Release build smoke check | push + PR |
-| Security Audit | `cargo audit` + `cargo deny check` | push + PR (on Cargo.* changes) |
-| Release Validate | Tag format, branch ancestry, quality gate | tag push |
-| Release Build | 3 platform builds + publish | tag push |
+| Clippy (3 OS) | `cargo clippy --locked --workspace --all-targets -- -D warnings` | push + PR |
+| Test (3 OS) | `cargo test --locked --workspace` | push + PR |
+| Feature Matrix | 13 combinations and CLI-only tests | push + PR |
+| Docs | `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps` | push + PR |
+| Release Smoke | Workspace members, NSIS script and release notes directory | push + PR |
+| Security Audit | `cargo audit` + `cargo deny --locked check` | dependency or policy changes, weekly, manual |
+| Release Validate | Workspace version, tag format, branch ancestry and quality gate | tag push or manual dispatch |
+| Release Build | 3 platforms, 4 packages and SHA-256 checks. Rehearsals skip publication. | tag push or manual dispatch |
 
 ## 10. Pre-commit Hook
 
@@ -149,23 +150,29 @@ Install: `git config core.hookspath .githooks`
 ## Quick Reference
 
 ```bash
-# Full preflight (what CI runs locally)
-./scripts/windows/task.ps1 preflight
+# Local preflight on Linux. On Windows, run .\scripts\task.ps1 preflight in PowerShell.
+./scripts/ubuntu/task.sh preflight
 
 # Just the gates
-cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+set -euo pipefail
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+go -C scripts/go/rusktask test ./...
 
 # Feature matrix
-for f in "" hardware llm mcp "hardware,llm" "hardware,mcp"; do
-  cargo check -p robot_control_rust --no-default-features ${f:+--features "$f"}
+for f in "" hardware llm mcp "hardware,llm" "hardware,mcp" "llm,mcp" "hardware,llm,mcp"; do
+  cargo check --locked -p robot_control_rust --no-default-features ${f:+--features "$f"}
 done
 for f in gui cli "gui,cli" "gui,jwt" full; do
-  cargo check -p rust_tools_suite --no-default-features --features "$f"
+  cargo check --locked -p rust_tools_suite --no-default-features --features "$f"
 done
+cargo test --locked -p rust_tools_suite --no-default-features --features cli
 
 # Security
-cargo audit && cargo deny check
+cargo audit
+cargo deny --locked check
 
 # Release notes validation
-cd scripts/go/rusktask && go run . release-notes validate --file ../../release_notes/RELEASE_NOTES_v0.2.1.md --mode release
+go -C scripts/go/rusktask run . release-notes validate --file ../../../release_notes/RELEASE_NOTES_v0.3.0.md --mode release
 ```

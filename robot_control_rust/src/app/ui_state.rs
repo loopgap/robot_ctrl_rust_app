@@ -111,12 +111,6 @@ pub struct UiState {
     // Packet Builder
     pub packet_template_idx: usize,
 
-    // Connections
-    #[serde(skip)]
-    pub conn_type_idx: usize,
-    #[serde(skip)]
-    pub serial_baud_idx: usize,
-
     // TCP/UDP
     pub tcp_host: String,
     pub tcp_port_text: String,
@@ -260,8 +254,6 @@ impl Default for UiState {
             can_extended: false,
             can_fd: false,
             packet_template_idx: 0,
-            conn_type_idx: 0,
-            serial_baud_idx: 12,
             tcp_host: "127.0.0.1".into(),
             tcp_port_text: "8080".into(),
             tcp_is_server: false,

@@ -37,7 +37,7 @@
       <h1>Robot Control Suite 帮助中心</h1>
       <p>这份帮助页会由默认浏览器直接渲染，适合查看较长说明、快捷键、缩放规则、安装结构和常见排查项。</p>
       <p class="muted">This page is the local HTML help entry used by <code>robot_control_rust</code> and <code>rust_tools_suite</code>.</p>
-      <div class="callout">默认界面缩放基线为 <strong>150%</strong>。推荐使用 <code>Ctrl + 鼠标滚轮</code> 快速缩放；设置中的滑块只调整待应用值，点击“应用缩放”后才真正生效。</div>
+      <div class="callout">两个应用默认缩放为 <strong>150%</strong>。在 Windows 工作台中，按 <code>Ctrl + =</code> 放大，按 <code>Ctrl + -</code> 缩小。在完整编辑器中，可按住 <code>Ctrl</code> 并滚动鼠标滚轮。</div>
       <div class="actions">
         <a class="action primary" data-book-target="index.html" href="#">打开完整手册</a>
         <a class="action" data-book-target="local-help.html" href="#">查看入口说明</a>
@@ -61,7 +61,7 @@
           <li>这份 <code>index.html</code> 不是 mdBook 在线手册首页，而是桌面程序优先打开的本地浏览器帮助页。</li>
           <li><code>robot_control_rust</code> 与 <code>rust_tools_suite</code> 点击“文档 / Documentation”时，会先查找这份 HTML。</li>
           <li>仓库里的长篇说明、章节导航和在线文档，仍然由 <code>docs/src</code> 下的 mdBook 内容负责。</li>
-          <li>安装包会把这份页面复制为 <code>help_index.html</code>，放到可执行文件同级目录。</li>
+          <li>包含离线手册的 Windows 包会将这份页面复制为 <code>help_index.html</code>，放到可执行文件同级目录。</li>
         </ul>
       </section>
       <section class="card" id="apps">
@@ -75,10 +75,9 @@
       <section class="card" id="zoom">
         <h2>缩放与字体</h2>
         <ul>
-          <li>默认缩放：<code>150%</code></li>
-          <li>可调范围：<code>100%</code> 到 <code>220%</code></li>
-          <li>快捷操作：<code>Ctrl + 滚轮</code></li>
-          <li>设置面板中的滑块不会在拖动时实时抖动界面。</li>
+          <li>机器人控制程序可在 <code>80%</code> 到 <code>250%</code> 之间调整。工作台支持 <code>Ctrl + 0</code> 恢复默认缩放。</li>
+          <li>工具套件可在 <code>100%</code> 到 <code>220%</code> 之间调整。</li>
+          <li>快捷键每次调整 10 个百分点。使用完整编辑器的设置滑块时，点击“应用缩放”后生效。</li>
         </ul>
       </section>
     </div>
@@ -104,19 +103,19 @@
       <h2>工作流与发布</h2>
       <ul>
         <li>本地自动化入口：<code>.\scripts\task.ps1 workflow-seal</code>、<code>.\scripts\task.ps1 check</code>、<code>.\scripts\task.ps1 preflight</code></li>
-        <li>发布资产应包含：<code>robot_control_suite_*_windows_x64-setup.exe</code>、<code>robot_control_suite_*_windows_x64_portable.zip</code>、<code>robot_control_suite_*_amd64.deb</code>、<code>checksums-sha256.txt</code></li>
-        <li>安装包与 portable bundle 会同时带上两个可执行文件、`help_index.html` 和完整 `docs/` 手册目录。</li>
+        <li>每个版本提供 Windows x64 安装包与便携 ZIP、Linux amd64 DEB、macOS 通用压缩包（Apple silicon 和 Intel）以及 <code>checksums-sha256.txt</code>。</li>
+        <li>Windows NSIS 安装包包含两个应用。需要离线手册时，请使用本地默认构建的便携 ZIP，或通过 <code>--prefer-iexpress</code> 生成带手册的安装包。GitHub 预演和发布为两种 Windows 包启用 <code>--skip-docs</code>。</li>
       </ul>
     </section>
     <section class="card section" id="troubleshooting">
       <h2>排查建议</h2>
       <ul>
-        <li>若帮助页没有打开，优先检查安装目录或可执行文件同级是否存在 <code>docs/index.html</code> 与 <code>help_index.html</code>。</li>
+        <li>若帮助页没有打开，先检查可执行文件同级的 <code>help_index.html</code> 和 <code>docs/index.html</code>。使用精简包时，请确认能访问 GitHub 文档。</li>
         <li>若字体仍偏小，先确认当前缩放是否已应用，而不是仅修改了待应用值。</li>
         <li>若需要重新验证工作区状态，先执行 <code>.\scripts\task.ps1 workspace-guard</code>。</li>
       </ul>
     </section>
-    <p class="footer">Workspace help page for version 0.2.3.</p>
+    <p class="footer">Workspace help page for version 0.3.1.</p>
   </div>
   <script>
     (function () {

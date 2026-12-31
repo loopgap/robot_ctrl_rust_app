@@ -21,7 +21,7 @@ use protocol_hub::ProtocolHub;
 use simulation_lab::SimulationLabState;
 use visualization_store::VisualizationStore;
 
-use crate::i18n::Language;
+use crate::i18n::{Language, Tr};
 use crate::models::data_channel::RobotStateField;
 use crate::models::*;
 
@@ -77,10 +77,14 @@ impl LogEntry {
 
     /// Write formatted data into an existing buffer, avoiding per-call allocation.
     pub fn format_data_to(&self, buf: &mut String) {
+        self.format_bytes_to(&self.data, buf);
+    }
+
+    pub(crate) fn format_bytes_to(&self, data: &[u8], buf: &mut String) {
         use std::fmt::Write;
         match self.display_mode {
             DisplayMode::Hex => {
-                for (i, b) in self.data.iter().enumerate() {
+                for (i, b) in data.iter().enumerate() {
                     if i > 0 {
                         buf.push(' ');
                     }
@@ -88,17 +92,17 @@ impl LogEntry {
                 }
             }
             DisplayMode::Ascii => {
-                buf.push_str(&String::from_utf8_lossy(&self.data));
+                buf.push_str(&String::from_utf8_lossy(data));
             }
             DisplayMode::Mixed => {
-                for (i, b) in self.data.iter().enumerate() {
+                for (i, b) in data.iter().enumerate() {
                     if i > 0 {
                         buf.push(' ');
                     }
                     let _ = write!(buf, "{:02X}", b);
                 }
                 buf.push_str(" | ");
-                for &b in &self.data {
+                for &b in data {
                     if b.is_ascii_graphic() || b == b' ' {
                         buf.push(b as char);
                     } else {
@@ -492,18 +496,6 @@ impl AppState {
         if self.conn.pending_log_lines.is_empty() {
             return;
         }
-        let now = Instant::now();
-        let min_flush_ms = self
-            .performance_profile()
-            .background_task_interval_ms
-            .max(120);
-        if self.conn.pending_log_lines.len() < 100
-            && now.duration_since(self.conn.last_log_flush_instant)
-                < Duration::from_millis(min_flush_ms)
-        {
-            return;
-        }
-
         let path = Self::log_file_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -532,7 +524,7 @@ impl AppState {
         }
         // Only clear after the whole batch reached the OS buffer.
         self.conn.pending_log_lines.clear();
-        self.conn.last_log_flush_instant = now;
+        self.conn.last_log_flush_instant = Instant::now();
     }
 
     pub fn report_error(&mut self, message: impl Into<String>) {
@@ -860,6 +852,8 @@ impl AppState {
     }
 
     fn apply_user_preferences(&mut self, prefs: UserPreferences) {
+        // Restoring preferences also replaces the protocol and its endpoint.
+        self.connection_settings_changed();
         self.language = prefs.language;
         self.dark_mode = prefs.dark_mode;
         self.high_contrast = prefs.high_contrast;
@@ -872,10 +866,6 @@ impl AppState {
             .unwrap_or(&ActiveTab::Dashboard);
         self.control.presets = prefs.presets;
         self.conn.active_conn = prefs.active_conn;
-        self.ui.conn_type_idx = ConnectionType::all()
-            .iter()
-            .position(|c| *c == self.conn.active_conn)
-            .unwrap_or(0);
         self.conn.serial.config = prefs.serial_config;
     }
 
@@ -1069,10 +1059,10 @@ impl AppState {
         let now = Instant::now();
         if let Some(last) = self.conn.last_port_scan_request_at {
             if now.duration_since(last) < Duration::from_millis(PORT_SCAN_COOLDOWN_MS) {
-                self.status_message = format!(
-                    "Port scan cooling down. Retry in {:.1}s",
+                self.status_message = Tr::scan_cooldown(
                     (PORT_SCAN_COOLDOWN_MS as f32 - now.duration_since(last).as_millis() as f32)
-                        / 1000.0
+                        / 1000.0,
+                    self.lang(),
                 );
                 return;
             }
@@ -1082,7 +1072,7 @@ impl AppState {
         self.conn.last_port_scan_request_at = Some(now);
         self.conn.port_scan_in_progress = true;
         self.conn.port_scan_rx = Some(rx);
-        self.status_message = "Scanning serial ports...".into();
+        self.status_message = Tr::scanning_ports(self.lang()).into();
 
         std::thread::spawn(move || {
             let ports = SerialService::scan_ports();
@@ -1091,27 +1081,27 @@ impl AppState {
     }
 
     fn apply_scanned_ports(&mut self, ports: Vec<String>) {
-        let previous = self.conn.serial.config.port_name.clone();
+        let lang = self.lang();
         self.conn.available_ports = ports;
-
+        // A scan must never redirect a live connection or its retry to another device.
+        let keep_target = matches!(
+            self.conn.active_conn,
+            ConnectionType::Serial | ConnectionType::Usb | ConnectionType::ModbusRtu
+        ) && (self.conn.serial_connect_in_progress
+            || self.active_status().is_connected()
+            || self.reconnect_armed());
+        let selected = &mut self.conn.serial.config.port_name;
         if self.conn.available_ports.is_empty() {
-            self.conn.serial.config.port_name.clear();
-            self.status_message = "No serial ports found".into();
-            return;
+            if !keep_target {
+                selected.clear();
+            }
+            self.status_message = Tr::no_ports_found(lang).into();
+        } else if keep_target || self.conn.available_ports.contains(selected) {
+            self.status_message = Tr::found_ports(self.conn.available_ports.len(), lang);
+        } else {
+            selected.clone_from(&self.conn.available_ports[0]);
+            self.status_message = Tr::port_selected(selected, lang);
         }
-
-        if !previous.is_empty() && self.conn.available_ports.iter().any(|p| p == &previous) {
-            self.conn.serial.config.port_name = previous;
-            self.status_message =
-                crate::i18n::Tr::found_ports(self.conn.available_ports.len(), self.lang());
-            return;
-        }
-
-        self.conn.serial.config.port_name = self.conn.available_ports[0].clone();
-        self.status_message = format!(
-            "Serial port auto-selected: {}",
-            self.conn.serial.config.port_name
-        );
     }
 
     pub fn total_bytes_sent(&self) -> u64 {
@@ -1162,45 +1152,89 @@ impl AppState {
         self.conn.arm_auto_reconnect();
     }
 
+    pub fn set_auto_reconnect_enabled(&mut self, enabled: bool) {
+        self.ui.auto_reconnect_enabled = enabled;
+        if enabled && self.active_status().is_connected() {
+            self.conn.resume_auto_reconnect();
+            self.arm_auto_reconnect();
+        } else {
+            self.clear_reconnect_schedule();
+        }
+    }
+
     pub fn pause_auto_reconnect(&mut self) {
         self.conn.pause_auto_reconnect();
-        self.status_message = "Reconnect paused".into();
-        self.add_info_log("Reconnect paused");
+        let message = Tr::retry_paused(self.lang());
+        self.status_message = message.into();
+        self.add_info_log(message);
     }
 
     pub fn resume_auto_reconnect(&mut self) {
         if !self.conn.reconnect_armed() {
-            self.status_message = "Reconnect is idle until a manual connection succeeds".into();
+            self.status_message = Tr::retry_arms_hint(self.lang()).into();
             return;
         }
         self.conn.resume_auto_reconnect();
-        self.status_message = "Auto reconnect resumed".into();
-        self.add_info_log("Auto reconnect resumed");
+        self.conn.next_reconnect_at = None;
+        let message = Tr::retry_resumed(self.lang());
+        self.status_message = message.into();
+        self.add_info_log(message);
     }
 
     pub fn set_active_connection(&mut self, conn: ConnectionType) {
         if self.conn.active_conn == conn {
             return;
         }
-        if self.is_any_connected() {
-            // Do not leave a hidden Serial/TCP/UDP worker running when the
-            // user switches the visible protocol target.
+        self.connection_settings_changed();
+        self.conn.set_active_connection(conn);
+    }
+
+    pub fn set_serial_port(&mut self, port: &str) {
+        if self.conn.serial.config.port_name != port {
+            self.connection_settings_changed();
+            port.clone_into(&mut self.conn.serial.config.port_name);
+        }
+    }
+
+    pub fn set_baud_rate(&mut self, baud_rate: u32) {
+        if self.conn.serial.config.baud_rate != baud_rate {
+            self.connection_settings_changed();
+            self.conn.serial.config.baud_rate = baud_rate;
+        }
+    }
+
+    pub fn connection_settings_changed(&mut self) {
+        if self.is_any_connected()
+            || self.control.is_running
+            || self.conn.serial_connect_in_progress
+            || self.conn.tcp_connect_in_progress
+            || self.conn.reconnect_armed()
+        {
+            // A pending retry belongs to the previous target, just like a live worker.
             self.disconnect_active();
         }
-        self.conn.set_active_connection(conn);
-        self.status_message =
-            "Connection target changed. Refresh ports and connect when ready.".into();
+        self.status_message = Tr::target_changed(self.lang()).into();
     }
 
     pub fn maintain_connection(&mut self) {
+        // Only an established session owns a receive timestamp. Consume it once so
+        // an offline simulation started after a fault can keep running.
+        if self.active_status().is_error() && self.conn.last_rx_instant.take().is_some() {
+            self.stop_control();
+            if !self.control.current_state.emergency_stop {
+                self.report_error(Tr::control_link_lost(self.lang()));
+            }
+        }
+
         let profile = self.performance_profile();
         let now = Instant::now();
 
-        if !self.ui.auto_reconnect_enabled
-            || self.conn.reconnect_paused()
-            || !self.conn.reconnect_armed()
-        {
+        if !self.ui.auto_reconnect_enabled || !self.conn.reconnect_armed() {
             self.clear_reconnect_schedule();
+            return;
+        }
+        if self.conn.reconnect_paused() {
+            self.conn.reset_reconnect_progress();
             return;
         }
 
@@ -1249,8 +1283,7 @@ impl AppState {
         ) && self.conn.serial.config.port_name.trim().is_empty()
         {
             self.conn.reset_reconnect_progress();
-            self.status_message =
-                "Reconnect waiting for a selected serial port. Click Refresh ports.".into();
+            self.status_message = Tr::choose_serial_port(self.lang()).into();
             return;
         }
 
@@ -1259,18 +1292,15 @@ impl AppState {
         }
 
         // Exponential backoff: base interval × 2^attempts, capped at 60 seconds.
-        // After 10 consecutive failures, enter idle-pause to save CPU.
+        // After 10 consecutive failures, require a manual connection.
         const MAX_RECONNECT_ATTEMPTS: u32 = 10;
         const BACKOFF_CAP_MS: u64 = 60_000;
 
         if self.conn.reconnect_attempts >= MAX_RECONNECT_ATTEMPTS {
-            self.add_info_log(&format!(
-                "Auto-reconnect paused after {} consecutive failures. \
-                 Disarm and re-arm to retry.",
-                MAX_RECONNECT_ATTEMPTS,
-            ));
+            let message = Tr::retry_exhausted(MAX_RECONNECT_ATTEMPTS, self.lang());
+            self.add_info_log(&message);
             self.clear_reconnect_schedule();
-            self.status_message = "Reconnect exhausted. Toggle auto-reconnect to retry.".into();
+            self.status_message = message;
             return;
         }
 
@@ -1296,21 +1326,25 @@ impl AppState {
 
         self.conn.reconnect_attempts += 1;
         self.conn.next_reconnect_at = Some(now + Duration::from_millis(interval_ms));
-        if let Err(e) = self.connect_active() {
-            self.add_info_log(&format!("Auto-reconnect failed: {e}"));
-        }
+        let _ = self.connect_active();
     }
 
     pub fn connect_active(&mut self) -> AppResult<()> {
         self.conn.reconnect_paused_by_user = false;
         self.metrics.connect_attempts += 1;
-        let result = match self.conn.active_conn {
+        let result = self.start_active_connection().map_err(AppError::Other);
+        match &result {
+            Ok(()) => self.update_connection_progress(),
+            Err(e) => self.report_connect_failure(e),
+        }
+        result
+    }
+
+    fn start_active_connection(&mut self) -> Result<(), String> {
+        match self.conn.active_conn {
             ConnectionType::Serial | ConnectionType::Usb | ConnectionType::ModbusRtu => {
                 if self.conn.serial.config.port_name.trim().is_empty() {
-                    return Err(
-                        "No serial port selected. Click Refresh ports, choose one, then connect."
-                            .into(),
-                    );
+                    return Err(Tr::choose_serial_port(self.lang()).into());
                 }
 
                 if !self.conn.available_ports.is_empty()
@@ -1320,9 +1354,7 @@ impl AppState {
                         .iter()
                         .any(|p| p == &self.conn.serial.config.port_name)
                 {
-                    return Err(
-                        "Selected serial port is no longer available. Click Refresh ports.".into(),
-                    );
+                    return Err(Tr::serial_port_unavailable(self.lang()).into());
                 }
 
                 self.start_serial_connect_worker()
@@ -1355,34 +1387,34 @@ impl AppState {
                 Ok(())
             }
         }
-        .map_err(AppError::Other);
+    }
 
-        let is_serial_mode = matches!(
-            self.conn.active_conn,
-            ConnectionType::Serial | ConnectionType::Usb | ConnectionType::ModbusRtu
-        );
+    fn report_connect_failure(&mut self, error: impl std::fmt::Display) {
+        self.metrics.connect_failures += 1;
+        self.report_error(format!(
+            "{} ({}): {error}",
+            Tr::connect_failed(self.lang()),
+            self.conn.active_conn
+        ));
+    }
 
-        if result.is_ok() {
-            self.conn.last_rx_instant = Some(Instant::now());
+    fn update_connection_progress(&mut self) {
+        // Starting a serial or TCP worker only schedules the attempt.
+        if self.active_status() == ConnectionStatus::Connecting {
+            self.status_message =
+                format!("{} {}", self.conn.active_conn, Tr::connecting(self.lang()));
+            return;
         }
-
-        match &result {
-            Ok(_) if is_serial_mode => {
-                self.status_message = format!("Connecting: {}", self.conn.active_conn);
-            }
-            Ok(_) => {
-                self.arm_auto_reconnect();
-                self.conn.reconnect_attempts = 0; // Reset backoff on success
-                self.error_burst_count = 0; // Reset burst counter on success
-                info!(target: "connection", connection = %self.conn.active_conn, "connect_success");
-                self.add_info_log(&format!("Connected: {}", self.conn.active_conn));
-            }
-            Err(e) => {
-                self.metrics.connect_failures += 1;
-                self.report_error(format!("Connect failed ({}): {}", self.conn.active_conn, e));
-            }
-        }
-        result
+        // Offline runs and previous sessions never authorize output on a new link.
+        self.stop_control();
+        self.conn.last_rx_instant = Some(Instant::now());
+        self.conn.reset_reconnect_progress();
+        self.error_burst_count = 0;
+        self.arm_auto_reconnect();
+        info!(target: "connection", connection = %self.conn.active_conn, "connect_success");
+        let message = format!("{}: {}", Tr::connected(self.lang()), self.conn.active_conn);
+        self.add_info_log(&message);
+        self.status_message = message;
     }
 
     fn start_serial_connect_worker(&mut self) -> Result<(), String> {
@@ -1391,20 +1423,16 @@ impl AppState {
         }
 
         let cfg = self.conn.serial.config.clone();
-        if cfg.port_name.trim().is_empty() {
-            return Err("No serial port selected".into());
-        }
-
         let (tx, rx) = std::sync::mpsc::channel();
         self.conn.serial_connect_rx = Some(rx);
         self.conn.serial_connect_in_progress = true;
-        self.conn.serial.status = ConnectionStatus::Connecting;
+        let cancelled = self.conn.serial.begin_connect();
 
         thread::spawn(move || {
             let mut svc = SerialService::new();
             svc.config = cfg;
             let result = svc
-                .connect()
+                .connect_cancellable(&cancelled)
                 .map(|_| svc)
                 .map_err(|e| format!("Serial port open failed: {e}"));
             let _ = tx.send(result);
@@ -1424,7 +1452,7 @@ impl AppState {
         let (tx, rx) = std::sync::mpsc::channel();
         self.conn.tcp_connect_rx = Some(rx);
         self.conn.tcp_connect_in_progress = true;
-        self.conn.tcp.status = ConnectionStatus::Connecting;
+        self.conn.tcp.begin_connect();
 
         thread::spawn(move || {
             let mut svc = TcpService::new();
@@ -1446,6 +1474,8 @@ impl AppState {
     }
 
     pub fn disconnect_active(&mut self) {
+        self.stop_control();
+        self.status_message = Tr::disconnected(self.lang()).into();
         self.conn.reconnect_armed = false;
         self.conn.reconnect_paused_by_user = true;
         self.conn.clear_reconnect_schedule();
@@ -1573,6 +1603,7 @@ impl AppState {
         if self.conn.serial.is_connected() {
             while let Some(state) = self.conn.serial.try_parse_state_from_buffer() {
                 let mut s = state;
+                s.emergency_stop = self.control.current_state.emergency_stop;
                 if self.control.is_running {
                     let output = self.compute_active_algorithm(s.position, s.velocity);
                     s.pid_output = output;
@@ -1624,143 +1655,79 @@ impl AppState {
 
     // Control actions
 
+    fn stop_control(&mut self) {
+        self.control.is_running = false;
+        self.control.current_state.pid_output = 0.0;
+        self.reset_active_algorithm();
+    }
+
     pub fn toggle_running(&mut self) {
-        self.control.toggle_running();
         if self.control.is_running {
-            self.reset_active_algorithm();
-            self.status_message = "Control started".into();
+            self.stop_control();
+            self.status_message = Tr::control_stopped(self.lang()).into();
         } else {
-            self.status_message = "Control stopped".into();
+            self.control.toggle_running();
+            self.reset_active_algorithm();
+            self.status_message = Tr::control_started(self.lang()).into();
         }
     }
 
     pub fn emergency_stop(&mut self) {
-        // IEC 61508 / ISO 13849: Emergency stop must be sent reliably.
-        // 1. Immediately stop the control loop (fail-safe: output goes to 0).
-        // 2. Broadcast the E-Stop command via ALL connected interfaces.
-        // 3. Retry up to 3 times per interface with a small delay.
         self.control.emergency_stop();
 
-        const ESTOP_RETRIES: usize = 3;
-        const ESTOP_RETRY_DELAY: Duration = Duration::from_millis(50);
-
-        let mut any_success = false;
-        let mut errors: Vec<String> = Vec::new();
-
-        // Serial interface
+        let mut queued = false;
+        let mut errors = Vec::new();
+        let mut enqueue = |channel: &str, send: &mut dyn FnMut() -> anyhow::Result<()>| {
+            const ATTEMPTS: usize = 3;
+            for attempt in 1..=ATTEMPTS {
+                match send() {
+                    Ok(()) => {
+                        queued = true;
+                        return;
+                    }
+                    Err(e) if attempt < ATTEMPTS => {
+                        warn!("E-Stop {channel} attempt {attempt}/{ATTEMPTS} failed: {e}");
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(e) => errors.push(format!("{channel}: {e}")),
+                }
+            }
+        };
         if self.conn.serial.is_connected() {
-            let mut sent = false;
-            for attempt in 1..=ESTOP_RETRIES {
-                match self.conn.serial.send_emergency_stop() {
-                    Ok(()) => {
-                        sent = true;
-                        break;
-                    }
-                    Err(e) => {
-                        if attempt < ESTOP_RETRIES {
-                            warn!(
-                                "E-Stop serial attempt {}/{} failed: {}",
-                                attempt, ESTOP_RETRIES, e
-                            );
-                            thread::sleep(ESTOP_RETRY_DELAY);
-                        } else {
-                            errors.push(format!("Serial: {e}"));
-                        }
-                    }
-                }
-            }
-            if sent {
-                any_success = true;
-            }
+            enqueue("Serial", &mut || self.conn.serial.send_emergency_stop());
         }
-
-        // TCP interface
         if self.conn.tcp.is_connected() {
-            let estop_pkt = SerialService::encode_packet(0xFF, &[0x01]);
-            let mut sent = false;
-            for attempt in 1..=ESTOP_RETRIES {
-                match self.conn.tcp.send_data(&estop_pkt) {
-                    Ok(()) => {
-                        sent = true;
-                        break;
-                    }
-                    Err(e) => {
-                        if attempt < ESTOP_RETRIES {
-                            warn!(
-                                "E-Stop TCP attempt {}/{} failed: {}",
-                                attempt, ESTOP_RETRIES, e
-                            );
-                            thread::sleep(ESTOP_RETRY_DELAY);
-                        } else {
-                            errors.push(format!("TCP: {e}"));
-                        }
-                    }
-                }
-            }
-            if sent {
-                any_success = true;
-            }
+            enqueue("TCP", &mut || self.conn.tcp.send_emergency_stop());
         }
-
-        // UDP interface
         if self.conn.udp.is_connected() {
-            let estop_pkt = SerialService::encode_packet(0xFF, &[0x01]);
-            let mut sent = false;
-            for attempt in 1..=ESTOP_RETRIES {
-                match self.conn.udp.send_data(&estop_pkt) {
-                    Ok(()) => {
-                        sent = true;
-                        break;
-                    }
-                    Err(e) => {
-                        if attempt < ESTOP_RETRIES {
-                            warn!(
-                                "E-Stop UDP attempt {}/{} failed: {}",
-                                attempt, ESTOP_RETRIES, e
-                            );
-                            thread::sleep(ESTOP_RETRY_DELAY);
-                        } else {
-                            errors.push(format!("UDP: {e}"));
-                        }
-                    }
-                }
-            }
-            if sent {
-                any_success = true;
-            }
+            enqueue("UDP", &mut || self.conn.udp.send_emergency_stop());
         }
 
-        // CAN/CAN FD simulator: record the emergency frame so it is visible
-        // even when no physical CAN backend is configured.
+        // A simulated CAN broadcast cannot confirm a physical stop.
         if self.conn.can.is_running {
-            // CANopen NMT broadcast "stop remote node" (COB-ID 0x000,
-            // command 0x02, node 0 = all nodes).
-            let frame = crate::services::can_service::CanFrame {
-                id: 0x000,
-                data: vec![0x02],
-                ..Default::default()
-            };
-            self.conn.can.send_frame(frame);
+            let stop = canopen::build_nmt(0, canopen::NmtCommand::StopRemoteNode);
+            self.conn
+                .can
+                .send_frame(crate::services::can_service::CanFrame {
+                    id: u32::from(stop.cob_id),
+                    data: stop.data,
+                    ..Default::default()
+                });
             self.add_info_log("CANopen NMT stop frame recorded (simulator only)");
         }
 
-        // Report result
-        if any_success {
-            self.status_message = "EMERGENCY STOP!".into();
-            self.add_info_log("EMERGENCY STOP sent (multi-interface, retried)");
-            if !errors.is_empty() {
-                self.add_info_log(&format!("E-Stop partial failure: {}", errors.join("; ")));
-            }
-        } else if errors.is_empty() {
-            // No connected interface — E-Stop only stops the control loop locally.
-            self.status_message = "EMERGENCY STOP (local only — no connection)".into();
-            self.add_info_log("E-Stop: no connected interface, control loop stopped locally");
+        let lang = self.lang();
+        let message = match (queued, errors.is_empty()) {
+            (false, true) => Tr::estop_local(lang),
+            (true, true) => Tr::estop_queued(lang),
+            (true, false) => Tr::estop_partial(lang),
+            (false, false) => Tr::estop_failed(lang),
+        };
+        if errors.is_empty() {
+            self.status_message = message.into();
+            self.add_info_log(message);
         } else {
-            self.status_message = "EMERGENCY STOP — send failed on all interfaces!".into();
-            self.report_error(format!(
-                "E-Stop failed on all interfaces: {}. Motor may still be running!",
-                errors.join("; ")
-            ));
+            self.report_error(format!("{} {}", message, errors.join("; ")));
         }
     }
 
@@ -2075,20 +2042,22 @@ impl AppState {
     }
 
     pub fn poll_background_tasks(&mut self) {
+        self.simulation.poll();
         let now = Instant::now();
         let min_tick_ms = self
             .performance_profile()
             .background_task_interval_ms
             .max(120);
-        if now.duration_since(self.last_background_tick_instant)
-            < Duration::from_millis(min_tick_ms)
+        let interval = Duration::from_millis(min_tick_ms);
+        if self.conn.pending_log_lines.len() >= 100
+            || now.duration_since(self.conn.last_log_flush_instant) >= interval
         {
             self.flush_pending_logs();
+        }
+        if now.duration_since(self.last_background_tick_instant) < interval {
             return;
         }
         self.last_background_tick_instant = now;
-
-        self.flush_pending_logs();
 
         if let Some(rx) = self.conn.serial_connect_rx.take() {
             match rx.try_recv() {
@@ -2097,20 +2066,11 @@ impl AppState {
                     match result {
                         Ok(serial) => {
                             self.conn.serial = serial;
-                            self.conn.last_rx_instant = Some(Instant::now());
-                            self.conn.reconnect_attempts = 0; // Reset backoff on success
-                            self.error_burst_count = 0; // Reset burst counter on success
-                            self.arm_auto_reconnect();
-                            info!(target: "connection", connection = %self.conn.active_conn, "connect_success");
-                            self.add_info_log(&format!("Connected: {}", self.conn.active_conn));
+                            self.update_connection_progress();
                         }
                         Err(e) => {
                             self.conn.serial.status = ConnectionStatus::Error;
-                            self.metrics.connect_failures += 1;
-                            self.report_error(format!(
-                                "Connect failed ({}): {}",
-                                self.conn.active_conn, e
-                            ));
+                            self.report_connect_failure(e);
                         }
                     }
                 }
@@ -2120,7 +2080,7 @@ impl AppState {
                 Err(TryRecvError::Disconnected) => {
                     self.conn.serial_connect_in_progress = false;
                     self.conn.serial.status = ConnectionStatus::Error;
-                    self.report_error("Serial connect worker disconnected unexpectedly");
+                    self.report_connect_failure("Serial connect worker disconnected unexpectedly");
                 }
             }
         }
@@ -2132,20 +2092,11 @@ impl AppState {
                     match result {
                         Ok(tcp) => {
                             self.conn.tcp = tcp;
-                            self.conn.last_rx_instant = Some(Instant::now());
-                            self.conn.reconnect_attempts = 0;
-                            self.error_burst_count = 0;
-                            self.arm_auto_reconnect();
-                            info!(target: "connection", connection = %self.conn.active_conn, "connect_success");
-                            self.add_info_log(&format!("Connected: {}", self.conn.active_conn));
+                            self.update_connection_progress();
                         }
                         Err(e) => {
                             self.conn.tcp.status = ConnectionStatus::Error;
-                            self.metrics.connect_failures += 1;
-                            self.report_error(format!(
-                                "Connect failed ({}): {}",
-                                self.conn.active_conn, e
-                            ));
+                            self.report_connect_failure(e);
                         }
                     }
                 }
@@ -2155,7 +2106,7 @@ impl AppState {
                 Err(TryRecvError::Disconnected) => {
                     self.conn.tcp_connect_in_progress = false;
                     self.conn.tcp.status = ConnectionStatus::Error;
-                    self.report_error("TCP connect worker disconnected unexpectedly");
+                    self.report_connect_failure("TCP connect worker disconnected unexpectedly");
                 }
             }
         }
@@ -2242,9 +2193,10 @@ impl AppState {
                         "Watchdog: no data received for >{}s — auto-disconnecting stale TCP connection",
                         STALE_RX_TIMEOUT.as_secs()
                     ));
+                    let paused = self.conn.reconnect_paused();
                     self.disconnect_active();
                     // Watchdog disconnect is not a user request: keep auto-reconnect eligible.
-                    self.conn.reconnect_paused_by_user = false;
+                    self.conn.reconnect_paused_by_user = paused;
                     if self.ui.auto_reconnect_enabled {
                         self.arm_auto_reconnect();
                     }
@@ -2270,9 +2222,12 @@ mod tests {
         parse_port, parse_version_triplet, valid_http_url, AppState, DisplayMode, LogDirection,
         LogEntry, UiState, UserPreferences, LOG_FILE_MAX_BYTES, MAX_UI_SCALE_PERCENT,
     };
+    use crate::i18n::Language;
+    use crate::models::{ConnectionStatus, ConnectionType};
+    use crate::services::{SerialService, TcpService};
     use std::fs;
     use std::io::Write;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn unique_temp_file(name: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now()
@@ -2280,6 +2235,293 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("{}_{}", name, nanos))
+    }
+
+    #[test]
+    fn connection_editor_preserves_workbench_selection() {
+        let mut state = AppState::new();
+        let ctx = egui::Context::default();
+        state.conn.serial.config.baud_rate = 123_456;
+        for kind in [
+            ConnectionType::Tcp,
+            ConnectionType::Udp,
+            ConnectionType::Serial,
+        ] {
+            state.set_active_connection(kind);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::views::connections::show(ui, &mut state);
+                });
+            });
+            assert_eq!(state.conn.active_conn, kind);
+            assert_eq!(state.conn.serial.config.baud_rate, 123_456);
+        }
+    }
+
+    #[test]
+    fn background_poll_finishes_simulation_without_rendering_the_lab() {
+        let mut state = AppState::new();
+        state
+            .simulation
+            .start_run()
+            .expect("start offline simulation");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state.simulation.running && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            state.poll_background_tasks();
+        }
+        assert!(!state.simulation.running);
+        assert!(state.simulation.result.is_some());
+        assert_eq!(state.simulation.progress, 1.0);
+    }
+
+    #[test]
+    fn switching_target_cancels_pending_connection() {
+        let mut state = AppState::new();
+        state.set_active_connection(ConnectionType::Serial);
+        let cancelled = state.conn.serial.begin_connect();
+        state.conn.serial_connect_in_progress = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.conn.serial_connect_rx = Some(rx);
+        state.set_active_connection(ConnectionType::Tcp);
+        assert!(!state.conn.serial_connect_in_progress);
+        assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+        assert!(tx.send(Err("stale result".into())).is_err());
+    }
+
+    #[test]
+    fn serial_sessions_require_an_explicit_control_start() {
+        let mut state = AppState::new();
+        state.conn.port_scan_rx = None;
+        state.set_active_connection(ConnectionType::Serial);
+        state.set_serial_port("offline-a");
+        state.toggle_running();
+        assert!(state.control.is_running);
+        state.set_serial_port("offline-b");
+        assert!(!state.control.is_running);
+
+        for reconnect in [false, true] {
+            state.conn.reconnect_armed = reconnect;
+            state.conn.serial_connect_in_progress = true;
+            state.conn.serial.status = ConnectionStatus::Connecting;
+            state.toggle_running();
+            let (tx, rx) = std::sync::mpsc::channel();
+            state.conn.serial_connect_rx = Some(rx);
+            let mut serial = SerialService::new();
+            serial.status = ConnectionStatus::Connected;
+            assert!(tx.send(Ok(serial)).is_ok());
+            state.last_background_tick_instant -= Duration::from_secs(1);
+            state.poll_background_tasks();
+
+            assert_eq!(state.active_status(), ConnectionStatus::Connected);
+            assert!(!state.control.is_running);
+            state.toggle_running();
+            assert!(state.control.is_running);
+            state.disconnect_active();
+            assert!(!state.control.is_running);
+        }
+    }
+
+    #[test]
+    fn switching_target_disarms_a_disconnected_retry() {
+        let mut state = AppState::new();
+        state.set_active_connection(ConnectionType::Serial);
+        state.conn.arm_auto_reconnect();
+        state.conn.reconnect_attempts = 3;
+        state.conn.next_reconnect_at = Some(Instant::now());
+
+        state.set_active_connection(ConnectionType::Serial);
+        assert!(state.reconnect_armed());
+        state.set_active_connection(ConnectionType::Tcp);
+        assert!(!state.reconnect_armed());
+        assert!(state.conn.next_reconnect_at.is_none());
+        assert_eq!(state.conn.reconnect_attempts, 0);
+    }
+
+    #[test]
+    fn serial_scan_never_redirects_an_active_or_armed_target() {
+        let mut state = AppState::new();
+        state.set_active_connection(ConnectionType::Serial);
+        state.set_serial_port("COM3");
+        state.conn.serial_connect_in_progress = true;
+        state.apply_scanned_ports(vec!["COM4".into()]);
+        assert_eq!(state.conn.serial.config.port_name, "COM3");
+
+        state.conn.serial_connect_in_progress = false;
+        state.conn.serial.status = ConnectionStatus::Connected;
+        state.apply_scanned_ports(Vec::new());
+        assert_eq!(state.conn.serial.config.port_name, "COM3");
+
+        state.conn.serial.status = ConnectionStatus::Disconnected;
+        state.conn.arm_auto_reconnect();
+        state.apply_scanned_ports(vec!["COM4".into()]);
+        assert_eq!(state.conn.serial.config.port_name, "COM3");
+        assert_eq!(state.conn.available_ports, ["COM4"]);
+        state.set_serial_port("COM3");
+        assert!(state.reconnect_armed());
+        state.set_serial_port("COM4");
+        assert!(!state.reconnect_armed());
+
+        state.conn.arm_auto_reconnect();
+        let baud = state.conn.serial.config.baud_rate;
+        state.set_baud_rate(baud);
+        assert!(state.reconnect_armed());
+        state.set_baud_rate(if baud == 9600 { 115_200 } else { 9600 });
+        assert!(!state.reconnect_armed());
+    }
+
+    fn complete_tcp_attempt(state: &mut AppState, result: Result<TcpService, String>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.conn.port_scan_rx = None;
+        state.conn.tcp_connect_rx = Some(rx);
+        state.conn.tcp_connect_in_progress = true;
+        state.conn.tcp.begin_connect();
+        let before = state.log.info_count;
+        state.update_connection_progress();
+        assert_eq!(state.log.info_count, before);
+        assert!(state.conn.last_rx_instant.is_none());
+
+        assert!(tx.send(result).is_ok());
+        state.last_background_tick_instant -= Duration::from_secs(1);
+        state.poll_background_tasks();
+        assert!(!state.conn.tcp_connect_in_progress);
+    }
+
+    #[test]
+    fn tcp_success_is_recorded_once_after_the_worker_finishes() {
+        let mut state = AppState::new();
+        state.language = Language::English;
+        state.conn.active_conn = ConnectionType::Tcp;
+        state.conn.reconnect_attempts = 2;
+        state.conn.next_reconnect_at = Some(Instant::now());
+        let before = state.log.info_count;
+        let mut tcp = TcpService::new();
+        tcp.status = ConnectionStatus::Connected;
+        complete_tcp_attempt(&mut state, Ok(tcp));
+
+        assert_eq!(state.log.info_count, before + 1);
+        assert_eq!(state.status_message, "Connected: TCP");
+        assert!(state.conn.last_rx_instant.is_some());
+        assert!(state.reconnect_armed());
+        assert!(state.conn.next_reconnect_at.is_none());
+        assert_eq!(state.conn.reconnect_attempts, 0);
+    }
+
+    #[test]
+    fn simulated_estop_records_the_broadcast_and_reports_local_control_only() {
+        let mut state = AppState::new();
+        state.language = Language::Chinese;
+        state.conn.can.is_running = true;
+        state.toggle_running();
+        state.emergency_stop();
+        assert!(!state.control.is_running);
+        assert!(state.control.current_state.emergency_stop);
+        assert_eq!(state.control.current_state.pid_output, 0.0);
+        assert_eq!(state.status_message, "仅停止本地控制，未连接设备。");
+        let stop = state.conn.can.frames.last().unwrap();
+        assert_eq!(stop.id, 0);
+        assert_eq!(stop.data, [0x02, 0x00]);
+    }
+
+    #[test]
+    fn serial_feedback_preserves_estop_until_explicit_restart() {
+        let mut state = AppState::new();
+        let mut next_write = state.conn.serial.connect_for_test();
+        state.emergency_stop();
+        assert_eq!(
+            next_write().unwrap(),
+            SerialService::encode_packet(0xFF, &[0x01])
+        );
+        let payload: Vec<u8> = [12.0_f32, 3.0, 1.0, 30.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let packet = SerialService::encode_packet(0x02, &payload);
+
+        for stopped in [true, false] {
+            if !stopped {
+                state.toggle_running();
+            }
+            state.conn.serial.push_rx_data(&packet);
+            state.conn.last_io_poll_instant -= Duration::from_secs(1);
+            state.poll_data();
+
+            assert_eq!(state.control.current_state.position, 12.0);
+            assert_eq!(state.control.current_state.emergency_stop, stopped);
+            assert_eq!(state.control.is_running, !stopped);
+            assert_eq!(
+                state.control.state_history.last().unwrap().emergency_stop,
+                stopped
+            );
+            assert_eq!(next_write().is_some(), !stopped);
+        }
+    }
+
+    #[test]
+    fn rejected_targets_report_one_failure_per_attempt() {
+        let mut state = AppState::new();
+        state.conn.serial.config.port_name = "missing".into();
+        state.conn.available_ports = vec!["other".into()];
+        state.ui.tcp_port_text = "0".into();
+        state.ui.udp_local_port_text = "70000".into();
+        for kind in [
+            ConnectionType::Serial,
+            ConnectionType::Tcp,
+            ConnectionType::Udp,
+        ] {
+            state.set_active_connection(kind);
+            let before = state.log.info_count;
+            let error = state.connect_active().unwrap_err();
+            assert!(state.status_message.contains(&error.to_string()));
+            assert_eq!(state.log.info_count, before + 1);
+        }
+        assert_eq!(state.metrics.connect_attempts, 3);
+        assert_eq!(state.metrics.connect_failures, 3);
+    }
+
+    #[test]
+    fn lost_connection_workers_report_once_and_clear_pending_state() {
+        for kind in [ConnectionType::Serial, ConnectionType::Tcp] {
+            let mut state = AppState::new();
+            state.conn.active_conn = kind;
+            state.conn.port_scan_rx = None;
+            if kind == ConnectionType::Serial {
+                state.conn.serial_connect_in_progress = true;
+                state.conn.serial_connect_rx = Some(std::sync::mpsc::channel().1);
+            } else {
+                state.conn.tcp_connect_in_progress = true;
+                state.conn.tcp_connect_rx = Some(std::sync::mpsc::channel().1);
+            }
+            for _ in 0..2 {
+                state.last_background_tick_instant -= Duration::from_secs(1);
+                state.poll_background_tasks();
+            }
+            assert_eq!(state.active_status(), ConnectionStatus::Error);
+            assert!(!state.conn.serial_connect_in_progress && !state.conn.tcp_connect_in_progress);
+            assert_eq!(state.metrics.connect_failures, 1);
+        }
+    }
+
+    #[test]
+    fn tcp_failure_preserves_only_an_existing_retry_schedule() {
+        for retry in [false, true] {
+            let mut state = AppState::new();
+            state.conn.active_conn = ConnectionType::ModbusTcp;
+            state.ui.auto_reconnect_enabled = true;
+            let next = retry.then(|| Instant::now() + Duration::from_secs(30));
+            if retry {
+                state.conn.arm_auto_reconnect();
+                state.conn.reconnect_attempts = 3;
+                state.conn.next_reconnect_at = next;
+            }
+            complete_tcp_attempt(&mut state, Err("offline".into()));
+
+            assert_eq!(state.active_status(), ConnectionStatus::Error);
+            assert_eq!(state.metrics.connect_failures, 1);
+            assert_eq!(state.reconnect_armed(), retry);
+            assert_eq!(state.conn.next_reconnect_at, next);
+            assert_eq!(state.conn.reconnect_attempts, if retry { 3 } else { 0 });
+        }
     }
 
     #[test]
@@ -2643,7 +2885,8 @@ mod tests {
         s.ui.auto_reconnect_interval_ms = 3000;
         s.conn.arm_auto_reconnect();
         s.conn.resume_auto_reconnect();
-        s.conn.serial.config.port_name = "COM1".into();
+        s.conn.serial.config.port_name = "missing-test-port".into();
+        s.conn.available_ports = vec!["other-test-port".into()];
         s.conn.port_scan_in_progress = false;
 
         let before_attempts = s.metrics.connect_attempts;
@@ -2662,7 +2905,8 @@ mod tests {
         let mut s = AppState::new();
         s.conn.active_conn = crate::models::ConnectionType::Serial;
         s.ui.auto_reconnect_enabled = true;
-        s.conn.pause_auto_reconnect();
+        s.conn.arm_auto_reconnect();
+        s.pause_auto_reconnect();
         s.conn.next_reconnect_at = Some(std::time::Instant::now());
 
         let before_attempts = s.metrics.connect_attempts;
@@ -2670,15 +2914,20 @@ mod tests {
 
         assert_eq!(s.metrics.connect_attempts, before_attempts);
         assert!(s.conn.next_reconnect_at.is_none());
+        assert!(s.reconnect_armed());
+        assert!(s.reconnect_paused());
+        s.resume_auto_reconnect();
+        assert!(!s.reconnect_paused());
     }
 
     #[test]
     fn test_serial_auto_reconnect_requires_prior_success() {
         let mut s = AppState::new();
         s.conn.active_conn = crate::models::ConnectionType::Serial;
-        s.ui.auto_reconnect_enabled = true;
-        s.conn.resume_auto_reconnect();
-        s.conn.serial.config.port_name = "COM1".into();
+        s.set_auto_reconnect_enabled(true);
+        assert!(!s.reconnect_armed());
+        s.conn.serial.config.port_name = "missing-test-port".into();
+        s.conn.available_ports = vec!["other-test-port".into()];
 
         let before_attempts = s.metrics.connect_attempts;
         s.maintain_connection();
@@ -2693,13 +2942,23 @@ mod tests {
     #[test]
     fn test_connect_active_requires_manual_port_refresh() {
         let mut s = AppState::new();
+        s.language = Language::English;
         s.conn.active_conn = crate::models::ConnectionType::Serial;
         s.conn.serial.config.port_name.clear();
         s.conn.port_scan_in_progress = false;
 
         let err = s.connect_active().unwrap_err();
         assert!(err.to_string().contains("Refresh ports"));
+        s.language = Language::Chinese;
+        let err = s.connect_active().unwrap_err();
+        assert!(err.to_string().contains("刷新端口"));
         assert!(!s.conn.port_scan_in_progress);
+        s.apply_scanned_ports(Vec::new());
+        assert_eq!(s.status_message, "未发现串口设备。");
+        s.apply_scanned_ports(vec!["offline-a".into()]);
+        assert_eq!(s.status_message, "已自动选择串口 offline-a");
+        s.set_active_connection(ConnectionType::Tcp);
+        assert_eq!(s.status_message, "连接目标已更改。");
     }
 
     #[test]

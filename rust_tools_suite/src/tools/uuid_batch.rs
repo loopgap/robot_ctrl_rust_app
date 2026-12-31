@@ -11,7 +11,7 @@ use crate::workflow::{LoopState, LoopStep};
 /// 提供 UUID v4 批量生成功能。
 /// 支持自定义数量、格式和分隔符。
 pub struct UuidBatchTool {
-    count: String,
+    pub(crate) count: String,
     uppercase: bool,
     no_hyphen: bool,
     output: String,
@@ -195,7 +195,7 @@ impl UuidBatchTool {
         ]
     }
 
-    fn generate(&mut self, lang: Language) {
+    pub(crate) fn generate(&mut self, lang: Language) {
         self.executed = true;
         self.exported = false;
 

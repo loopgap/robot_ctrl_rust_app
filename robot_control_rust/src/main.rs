@@ -8,6 +8,8 @@ mod models;
 #[allow(dead_code)]
 mod services;
 mod views;
+#[cfg(all(windows, feature = "gpui"))]
+mod workbench;
 
 use app::{
     ActiveTab, AppState, DisplayMode, LogDirection, DEFAULT_UI_SCALE_PERCENT, MAX_UI_SCALE_PERCENT,
@@ -15,8 +17,9 @@ use app::{
 };
 use eframe::egui::{self, RichText};
 use i18n::{Language, Tr};
+use robot_control_core::error::AppResult;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,8 +27,9 @@ struct RobotControlApp {
     state: AppState,
     pending_ui_scale_percent: u32,
     last_prefs_save: Instant,
-    last_saved_prefs_snapshot: Option<String>,
-    prefs_save_tx: Sender<(PathBuf, String)>,
+    last_queued_prefs_snapshot: Option<String>,
+    prefs_save_tx: Option<Sender<(PathBuf, String, bool)>>,
+    prefs_results: Receiver<AppResult<bool>>,
     applied_dark_mode: Option<bool>,
     applied_ui_scale_percent: Option<u32>,
     show_preferences: bool,
@@ -41,13 +45,17 @@ impl RobotControlApp {
     fn new() -> Self {
         let state = AppState::new();
         let pending_ui_scale_percent = state.ui.ui_scale_percent;
-        let last_saved_prefs_snapshot = state.preferences_snapshot().ok().map(|(_, text)| text);
-        let (prefs_save_tx, prefs_save_rx) = mpsc::channel::<(PathBuf, String)>();
+        let last_queued_prefs_snapshot = state.preferences_snapshot().ok().map(|(_, text)| text);
+        let (prefs_save_tx, prefs_save_rx) = mpsc::channel::<(PathBuf, String, bool)>();
+        let (results_tx, prefs_results) = mpsc::channel();
         thread::Builder::new()
             .name("prefs-save-worker".into())
             .spawn(move || {
-                while let Ok((path, text)) = prefs_save_rx.recv() {
-                    let _ = AppState::write_preferences_snapshot(&path, &text);
+                while let Ok((path, text, manual)) = prefs_save_rx.recv() {
+                    let result = AppState::write_preferences_snapshot(&path, &text);
+                    if results_tx.send(result.map(|()| manual)).is_err() {
+                        break;
+                    }
                 }
             })
             .expect("spawn prefs-save-worker");
@@ -61,8 +69,9 @@ impl RobotControlApp {
             state,
             pending_ui_scale_percent,
             last_prefs_save: Instant::now(),
-            last_saved_prefs_snapshot,
-            prefs_save_tx,
+            last_queued_prefs_snapshot,
+            prefs_save_tx: Some(prefs_save_tx),
+            prefs_results,
             applied_dark_mode: None,
             applied_ui_scale_percent: None,
             show_preferences: false,
@@ -237,32 +246,46 @@ impl RobotControlApp {
         self.set_ui_scale(DEFAULT_UI_SCALE_PERCENT);
     }
 
-    fn queue_preferences_save(&mut self, force: bool) {
-        let snapshot = match self.state.preferences_snapshot() {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                self.state.report_error(err.to_string());
-                return;
-            }
-        };
+    fn queue_preferences_save(&mut self, manual: bool) {
+        self.last_prefs_save = Instant::now();
+        match self.state.preferences_snapshot() {
+            Ok((path, text)) => self.enqueue_preferences(path, text, manual),
+            Err(err) => self.state.report_error(err.to_string()),
+        }
+    }
 
-        if !force
-            && self
-                .last_saved_prefs_snapshot
-                .as_ref()
-                .is_some_and(|saved| saved == &snapshot.1)
-        {
+    fn enqueue_preferences(&mut self, path: PathBuf, text: String, manual: bool) {
+        if !manual && self.last_queued_prefs_snapshot.as_ref() == Some(&text) {
             return;
         }
-
-        if let Err(err) = self.prefs_save_tx.send((snapshot.0, snapshot.1.clone())) {
+        let Some(tx) = &self.prefs_save_tx else {
+            return;
+        };
+        if let Err(err) = tx.send((path, text.clone(), manual)) {
             self.state
                 .report_error(format!("Preferences save queue failed: {}", err));
             return;
         }
+        self.last_queued_prefs_snapshot = Some(text);
+    }
 
-        self.last_saved_prefs_snapshot = Some(snapshot.1);
-        self.last_prefs_save = Instant::now();
+    fn handle_preferences_result(&mut self, result: AppResult<bool>) {
+        match result {
+            Ok(true) => self.state.status_message = Tr::prefs_saved(self.state.lang()).into(),
+            Ok(false) => {}
+            Err(err) => {
+                self.last_queued_prefs_snapshot = None;
+                self.state.report_error(err.to_string());
+            }
+        }
+    }
+
+    fn drain_preferences_saves(&mut self) {
+        // Closing the queue lets the worker finish older writes before the final snapshot.
+        drop(self.prefs_save_tx.take());
+        while let Ok(result) = self.prefs_results.recv() {
+            self.handle_preferences_result(result);
+        }
     }
 
     fn apply_motion_level_change(&mut self) {
@@ -823,11 +846,30 @@ impl RobotControlApp {
         }
     }
 
+    fn poll_runtime(&mut self) -> bool {
+        self.state.poll_background_tasks();
+        self.state.poll_data();
+        self.state.maintain_connection();
+        let mut preferences_updated = false;
+        while let Ok(result) = self.prefs_results.try_recv() {
+            self.handle_preferences_result(result);
+            preferences_updated = true;
+        }
+        self.maybe_auto_save_preferences();
+        preferences_updated
+    }
+
+    fn shutdown(&mut self) {
+        self.state.disconnect_active();
+        self.drain_preferences_saves();
+        self.state.save_user_preferences();
+        self.state.flush_pending_logs();
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let save_shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
         if ctx.input_mut(|i| i.consume_shortcut(&save_shortcut)) {
             self.queue_preferences_save(true);
-            self.state.status_message = Tr::prefs_saved(self.state.lang()).into();
         }
 
         let clear_shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::L);
@@ -898,18 +940,18 @@ impl RobotControlApp {
                             .report_error(Tr::logs_export_failed(&e.to_string(), lang));
                     }
                 }
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             if ui.button(Tr::menu_preferences(lang)).clicked() {
                 self.show_preferences = true;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             ui.separator();
             if ui.button(Tr::menu_quit(lang)).clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
 
@@ -917,7 +959,7 @@ impl RobotControlApp {
             if ui.button(Tr::menu_clear_logs(lang)).clicked() {
                 self.state.log.log_entries.clear();
                 self.state.status_message = Tr::logs_cleared(lang).into();
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             if ui.button(Tr::menu_copy_frame(lang)).clicked() {
@@ -939,13 +981,13 @@ impl RobotControlApp {
                 } else {
                     self.state.status_message = Tr::no_logs_to_copy(lang).into();
                 }
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             if ui.button(Tr::menu_reset_counters(lang)).clicked() {
                 self.state.reset_counters();
                 self.state.status_message = Tr::counters_reset_done(lang).into();
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
 
@@ -957,7 +999,7 @@ impl RobotControlApp {
             };
             if ui.button(format!("{} (Ctrl+B)", sidebar_label)).clicked() {
                 self.state.ui.sidebar_expanded = !self.state.ui.sidebar_expanded;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             ui.separator();
@@ -979,7 +1021,7 @@ impl RobotControlApp {
                     .clicked()
                 {
                     self.top_tab_mode = false;
-                    ui.close_menu();
+                    ui.close_kind(egui::UiKind::Menu);
                 }
                 if ui
                     .selectable_label(
@@ -993,7 +1035,7 @@ impl RobotControlApp {
                     .clicked()
                 {
                     self.top_tab_mode = true;
-                    ui.close_menu();
+                    ui.close_kind(egui::UiKind::Menu);
                 }
             });
 
@@ -1010,7 +1052,7 @@ impl RobotControlApp {
             }
             if self.state.ui.motion_level_idx != before {
                 self.apply_motion_level_change();
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             ui.separator();
@@ -1050,11 +1092,11 @@ impl RobotControlApp {
                     .clicked()
                 {
                     self.apply_pending_ui_scale();
-                    ui.close_menu();
+                    ui.close_kind(egui::UiKind::Menu);
                 }
                 if ui.button(Tr::menu_ui_scale_reset(lang)).clicked() {
                     self.reset_ui_scale();
-                    ui.close_menu();
+                    ui.close_kind(egui::UiKind::Menu);
                 }
             });
             if self.pending_ui_scale_percent != self.state.ui.ui_scale_percent {
@@ -1081,7 +1123,7 @@ impl RobotControlApp {
                 self.state.dark_mode = !self.state.dark_mode;
                 self.state.rebuild_theme();
                 self.applied_dark_mode = None;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
 
@@ -1093,26 +1135,26 @@ impl RobotControlApp {
                 } else {
                     self.state.trigger_update_check();
                 }
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
 
         ui.menu_button(Tr::menu_help(lang), |ui| {
             if ui.button(Tr::menu_about(lang)).clicked() {
                 self.show_about = true;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             if ui.button(Tr::menu_shortcuts(lang)).clicked() {
                 self.show_shortcuts = true;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             if ui.button(Tr::menu_docs(lang)).clicked() {
                 let url = self.state.documentation_url();
                 ctx.open_url(egui::OpenUrl { url, new_tab: true });
                 self.state.status_message = Tr::docs_opened(lang).into();
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
 
@@ -1125,7 +1167,7 @@ impl RobotControlApp {
                 .clicked()
             {
                 self.state.language = Language::Chinese;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             if ui
@@ -1136,7 +1178,7 @@ impl RobotControlApp {
                 .clicked()
             {
                 self.state.language = Language::English;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
     }
@@ -1289,7 +1331,6 @@ impl RobotControlApp {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(Tr::save(lang)).clicked() {
                             self.queue_preferences_save(true);
-                            self.state.status_message = Tr::prefs_saved(lang).into();
                         }
                         if ui.button(Tr::reset(lang)).clicked() {
                             self.state.reset_user_preferences();
@@ -1394,14 +1435,12 @@ impl eframe::App for RobotControlApp {
         self.ensure_theme(ctx);
         self.ensure_ui_scale(ctx);
         self.handle_shortcuts(ctx);
-        self.state.poll_background_tasks();
-        self.state.poll_data();
-        self.state.maintain_connection();
-        self.maybe_auto_save_preferences();
+        self.poll_runtime();
 
         let lang = self.state.lang();
         let width = ctx.available_rect().width();
-        let is_connected = self.state.active_status().is_connected();
+        let (status, status_label, status_color) =
+            views::connections::connection_status(&self.state);
         let theme = self.state.theme.clone();
 
         egui::TopBottomPanel::top("app_topbar").show(ctx, |ui| {
@@ -1473,44 +1512,14 @@ impl eframe::App for RobotControlApp {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
 
                     // Connection indicator pill and toggle button
-                    if is_connected {
-                        if ui
-                            .button(RichText::new(Tr::disconnect(lang)).color(theme.status_error))
-                            .clicked()
-                        {
-                            self.state.disconnect_active();
-                        }
-                        ui.colored_label(theme.status_ok, "●");
-                        ui.label(
-                            RichText::new(if lang == Language::Chinese {
-                                "已连接"
-                            } else {
-                                "ONLINE"
-                            })
+                    views::connections::connection_button(ui, &mut self.state, status, 14.0);
+                    ui.colored_label(status_color, "●");
+                    ui.label(
+                        RichText::new(status_label)
                             .size(11.5)
-                            .color(theme.status_ok)
+                            .color(status_color)
                             .strong(),
-                        );
-                    } else {
-                        if ui
-                            .button(RichText::new(Tr::connect(lang)).color(theme.accent_blue))
-                            .clicked()
-                        {
-                            if let Err(e) = self.state.connect_active() {
-                                self.state.add_info_log(&format!("Connect failed: {e}"));
-                            }
-                        }
-                        ui.colored_label(theme.disconnected_color, "○");
-                        ui.label(
-                            RichText::new(if lang == Language::Chinese {
-                                "未连接"
-                            } else {
-                                "OFFLINE"
-                            })
-                            .size(11.5)
-                            .color(theme.disconnected_color),
-                        );
-                    }
+                    );
 
                     ui.separator();
 
@@ -1554,12 +1563,7 @@ impl eframe::App for RobotControlApp {
                 ui.separator();
 
                 // 2. Link Health with status dot
-                let dot_color = if is_connected {
-                    theme.status_ok
-                } else {
-                    theme.disconnected_color
-                };
-                ui.colored_label(dot_color, "●");
+                ui.colored_label(status_color, "●");
                 ui.label(
                     RichText::new(format!(
                         "{}: {}",
@@ -1683,9 +1687,7 @@ impl eframe::App for RobotControlApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.state.disconnect_active();
-        self.state.flush_pending_logs();
-        self.state.save_user_preferences();
+        self.shutdown();
     }
 }
 
@@ -1698,6 +1700,8 @@ fn maybe_handle_cli_flag() -> bool {
         }
         Some("--help") | Some("-h") => {
             println!("Robot Control Suite");
+            #[cfg(all(windows, feature = "gpui"))]
+            println!("  --classic        Open the full editor directly");
             println!("  --version, -V    Show version");
             println!("  --help, -h       Show help");
             true
@@ -1807,6 +1811,17 @@ fn main() -> eframe::Result<()> {
 
     tracing_subscriber::fmt::init();
 
+    let app = Box::new(RobotControlApp::new());
+    #[cfg(all(windows, feature = "gpui"))]
+    let app = if std::env::args_os().any(|arg| arg == "--classic") {
+        app
+    } else {
+        let Some(editor) = workbench::run(app) else {
+            return Ok(());
+        };
+        editor
+    };
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Robot Control Suite")
         .with_inner_size([1600.0, 960.0])
@@ -1827,9 +1842,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Robot Control Suite",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             install_font_fallback(&cc.egui_ctx);
-            Ok(Box::new(RobotControlApp::new()))
+            Ok(app)
         }),
     )
 }
@@ -1837,6 +1852,39 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferences_retry_failed_writes_and_drain_in_order() {
+        let mut app = RobotControlApp::new();
+        let blocked = std::env::current_exe().unwrap().join("preferences.json");
+        app.state.status_message.clear();
+        app.enqueue_preferences(blocked, "first".into(), true);
+        assert!(app.state.status_message.is_empty());
+        let result = app
+            .prefs_results
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        app.handle_preferences_result(result);
+        assert!(app
+            .state
+            .status_message
+            .contains("Preferences create dir failed"));
+        assert!(app.last_queued_prefs_snapshot.is_none());
+
+        let dir = std::env::temp_dir().join(format!("robot-prefs-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        app.enqueue_preferences(path.clone(), "first".into(), false);
+        app.enqueue_preferences(path.clone(), "latest".into(), true);
+        app.drain_preferences_saves();
+        assert_eq!(app.state.status_message, Tr::prefs_saved(app.state.lang()));
+        let backup = path.with_extension("json.bak");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "latest");
+        std::fs::remove_file(backup).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn test_tab_telemetry_dot_disconnected_by_default() {

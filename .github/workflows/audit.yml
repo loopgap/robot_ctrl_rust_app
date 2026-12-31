@@ -17,12 +17,16 @@ on:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'deny.toml'
+      - '.cargo/audit.toml'
+      - '.github/workflows/audit.yml'
   pull_request:
     branches: [main, develop]
     paths:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'deny.toml'
+      - '.cargo/audit.toml'
+      - '.github/workflows/audit.yml'
   workflow_dispatch:
 
 permissions:
@@ -65,4 +69,4 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo deny check
+          cargo deny --locked check

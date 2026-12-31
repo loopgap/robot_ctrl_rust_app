@@ -266,7 +266,7 @@ def render_svg_to_png(svg_content, out_png_path, size=512):
 
 def generate_app_icon_package(name, svg_content):
     print(f"=== Generating Branding Package for: {name} ===")
-    
+
     # 1. Write SVG
     svg_path = os.path.join(BRANDING_DIR, f"{name}.svg")
     with open(svg_path, "w", encoding="utf-8") as f:
@@ -280,7 +280,7 @@ def generate_app_icon_package(name, svg_content):
 
     # 3. Create 256x256 and 64x64 PNGs with Pillow Lanczos
     master_img = Image.open(master_png)
-    
+
     png_256_path = os.path.join(BRANDING_DIR, f"{name}_256.png")
     img_256 = master_img.resize((256, 256), Image.Resampling.LANCZOS)
     img_256.save(png_256_path, format="PNG")

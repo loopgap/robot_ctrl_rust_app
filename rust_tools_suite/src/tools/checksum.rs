@@ -29,9 +29,9 @@ impl ChecksumAlgo {
 /// 支持 CRC32、FNV1a-64、SHA256 三种算法。
 /// 可对输入文本或文件计算校验和。
 pub struct ChecksumTool {
-    input: String,
+    pub(crate) input: String,
     expected: String,
-    algo: ChecksumAlgo,
+    pub(crate) algo: ChecksumAlgo,
     output: String,
     verify_msg: String,
     /// Result of the last expected-value comparison; decoupled from the
@@ -242,7 +242,7 @@ impl ChecksumTool {
         ]
     }
 
-    fn execute(&mut self, lang: Language) {
+    pub(crate) fn execute(&mut self, lang: Language) {
         self.output = match self.algo {
             ChecksumAlgo::Crc32 => {
                 let mut hasher = Hasher::new();

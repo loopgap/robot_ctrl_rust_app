@@ -10,17 +10,11 @@ use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
 use super::connection_provider::ConnectionProvider;
-
-const PACKET_HEADER: u8 = 0xAA;
-const PACKET_TAIL: u8 = 0x55;
+use super::{WorkerWrite, WriteError, WriteQueue, WriteSender, PACKET_HEADER, PACKET_TAIL};
 
 /// Maximum rx_buffer capacity before oldest data is discarded.
 /// Protects against unbounded memory growth from noise / baud-rate mismatch.
 const RX_BUFFER_MAX: usize = 64 * 1024; // 64 KiB
-
-/// Bound on queued TX writes from the UI thread. When the device stalls,
-/// send_data returns an error instead of growing memory without limit.
-const MAIN_TO_WORKER_BOUND: usize = 1024;
 
 /// Maximum allowed payload length in a single packet.
 /// Frames with `length` field above this are discarded immediately.
@@ -45,9 +39,9 @@ pub struct SerialService {
     rx_scratch: Vec<u8>,
 
     // Communication with the background thread
-    tx: Option<mpsc::SyncSender<Vec<u8>>>,
+    tx: Option<WriteSender<Vec<u8>>>,
     rx: Option<mpsc::Receiver<Vec<u8>>>,
-    stop_flag: Arc<AtomicBool>,
+    worker_stop: super::WorkerStop,
     /// Set to true by the worker thread when it exits due to an I/O error.
     /// The main thread can check this to detect unexpected disconnects.
     worker_errored: Arc<AtomicBool>,
@@ -74,7 +68,7 @@ impl SerialService {
             rx_scratch: Vec::with_capacity(8192),
             tx: None,
             rx: None,
-            stop_flag: Arc::new(AtomicBool::new(false)),
+            worker_stop: super::WorkerStop::default(),
             worker_errored: Arc::new(AtomicBool::new(false)),
             worker_handle: None,
         }
@@ -110,9 +104,30 @@ impl SerialService {
             .unwrap_or_else(|| "Unknown".into())
     }
 
-    pub fn connect(&mut self) -> Result<()> {
-        self.disconnect();
+    pub(crate) fn begin_connect(&mut self) -> Arc<AtomicBool> {
+        // Each attempt needs a fresh flag so a new target cannot revive an old retry.
+        self.worker_stop = super::WorkerStop::default();
+        self.worker_errored = Arc::new(AtomicBool::new(false));
         self.status = ConnectionStatus::Connecting;
+        self.worker_stop.flag.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connect_for_test(&mut self) -> impl FnMut() -> Option<Vec<u8>> {
+        let (tx, queue) = WriteQueue::channel(true);
+        let stopped = self.worker_stop.flag.clone();
+        self.tx = Some(tx);
+        self.status = ConnectionStatus::Connected;
+        move || queue.next_write(&stopped)
+    }
+
+    pub fn connect(&mut self) -> Result<()> {
+        self.connect_cancellable(&AtomicBool::new(false))
+    }
+
+    pub(crate) fn connect_cancellable(&mut self, cancelled: &AtomicBool) -> Result<()> {
+        self.disconnect();
+        let stop_flag = self.begin_connect();
 
         let parity = match self.config.parity.as_str() {
             "Odd" => Parity::Odd,
@@ -142,35 +157,13 @@ impl SerialService {
             .parity(parity)
             .flow_control(flow);
 
-        let mut port_result = Err(anyhow::anyhow!("Init error"));
-        // Retry on all platforms — embedded Linux (Raspberry Pi, etc.) may also
-        // need a second attempt after udev settles.
-        let retries = 2;
+        let mut port = self.open_with_retry(
+            cancelled,
+            || port_builder.clone().open(),
+            || thread::sleep(Duration::from_millis(500)),
+        )?;
 
-        for attempt in 1..=retries {
-            port_result = port_builder
-                .clone()
-                .open()
-                .map_err(|e| anyhow::anyhow!("Failed to connect: {}", e));
-            if port_result.is_ok() {
-                break;
-            }
-            if attempt < retries {
-                warn!("Retry {} to open port {}", attempt, self.config.port_name);
-                thread::sleep(Duration::from_millis(500));
-            }
-        }
-
-        let mut port = match port_result {
-            Ok(p) => p,
-            Err(e) => {
-                self.status = ConnectionStatus::Error;
-                self.error_count += 1;
-                return Err(e);
-            }
-        };
-
-        let (tx_to_thread, rx_from_main) = mpsc::sync_channel::<Vec<u8>>(MAIN_TO_WORKER_BOUND);
+        let (tx_to_thread, rx_from_main) = WriteQueue::channel(true);
         // Bounded channel (64 slots) for worker→main data transfer.
         // Prevents unbounded memory growth if the UI thread falls behind
         // (industrial: protects against data burst under high baud rate).
@@ -179,24 +172,24 @@ impl SerialService {
 
         self.tx = Some(tx_to_thread);
         self.rx = Some(rx_from_thread);
-        self.stop_flag = Arc::new(AtomicBool::new(false));
-        self.worker_errored = Arc::new(AtomicBool::new(false));
-        let stop_flag = self.stop_flag.clone();
         let worker_errored = self.worker_errored.clone();
 
         let port_name = self.config.port_name.clone();
 
         let handle = thread::spawn(move || {
             let mut buf = [0u8; 8192];
-            'worker: while !stop_flag.load(Ordering::Acquire) {
-                // Drain ALL pending write requests from the main thread
-                while let Ok(data) = rx_from_main.try_recv() {
+            'worker: loop {
+                let stopping = stop_flag.load(Ordering::Acquire);
+                while let Some(data) = rx_from_main.next_write(&stop_flag) {
                     if let Err(e) = port.write_all(&data) {
                         error!("Serial write error on {}: {}", port_name, e);
                         worker_errored.store(true, Ordering::Release);
                         break 'worker;
                     }
                     let _ = port.flush();
+                }
+                if stopping {
+                    break;
                 }
 
                 // Read from serial port to send to main thread
@@ -229,9 +222,40 @@ impl SerialService {
         Ok(())
     }
 
+    fn open_with_retry<T>(
+        &mut self,
+        cancelled: &AtomicBool,
+        mut open: impl FnMut() -> serialport::Result<T>,
+        wait: impl FnOnce(),
+    ) -> Result<T> {
+        let mut check_cancelled = || -> Result<()> {
+            if cancelled.load(Ordering::Acquire) {
+                self.status = ConnectionStatus::Disconnected;
+                anyhow::bail!("Serial connection cancelled");
+            }
+            Ok(())
+        };
+
+        check_cancelled()?;
+        let mut result = open();
+        if result.is_err() {
+            // A newly enumerated port may need time to settle before a second open.
+            warn!("Retry opening port {}", self.config.port_name);
+            wait();
+            check_cancelled()?;
+            result = open();
+        }
+        check_cancelled()?;
+        result.map_err(|e| {
+            self.status = ConnectionStatus::Error;
+            self.error_count += 1;
+            anyhow::anyhow!("Failed to connect: {e}")
+        })
+    }
+
     pub fn disconnect(&mut self) {
         let had_error = self.worker_errored.load(Ordering::Acquire);
-        self.stop_flag.store(true, Ordering::Release);
+        self.worker_stop.flag.store(true, Ordering::Release);
         if let Some(handle) = self.worker_handle.take() {
             // Bounded join: wait up to 2 seconds for the worker thread to exit.
             // Industrial: prevents UI freeze if the serial port driver hangs
@@ -442,6 +466,14 @@ impl SerialService {
     }
 
     pub fn send_data(&mut self, data: &[u8]) -> Result<()> {
+        self.queue_write(data, WorkerWrite::Data)
+    }
+
+    fn queue_write(
+        &mut self,
+        data: &[u8],
+        message: fn(Vec<u8>) -> WorkerWrite<Vec<u8>>,
+    ) -> Result<()> {
         // Fast-fail if the worker thread already exited due to I/O error.
         // Prevents spurious SendError log spam after a device-level failure.
         if self.worker_errored.load(Ordering::Acquire) {
@@ -452,19 +484,19 @@ impl SerialService {
             ));
         }
         if let Some(tx) = &self.tx {
-            match tx.try_send(data.to_vec()) {
+            match tx.try_send(message(data.to_vec())) {
                 Ok(()) => {
                     self.bytes_sent += data.len() as u64;
                     self.last_comm = Local::now().format("%H:%M:%S%.3f").to_string();
                     Ok(())
                 }
-                Err(mpsc::TrySendError::Full(_)) => {
+                Err(WriteError::Full) => {
                     self.error_count += 1;
                     Err(anyhow::anyhow!(
                         "Serial send queue full (device not draining)"
                     ))
                 }
-                Err(mpsc::TrySendError::Disconnected(_)) => {
+                Err(WriteError::Disconnected | WriteError::NoPeer) => {
                     // Channel disconnected means the worker thread exited.
                     self.status = ConnectionStatus::Error;
                     self.error_count += 1;
@@ -481,15 +513,7 @@ impl SerialService {
     }
 
     pub fn encode_packet(cmd: u8, payload: &[u8]) -> Vec<u8> {
-        let mut pkt = Vec::with_capacity(payload.len() + 5);
-        pkt.push(PACKET_HEADER);
-        pkt.push(cmd);
-        pkt.push(payload.len() as u8);
-        pkt.extend_from_slice(payload);
-        let checksum: u8 = pkt[1..].iter().fold(0u8, |a, &b| a.wrapping_add(b));
-        pkt.push(checksum);
-        pkt.push(PACKET_TAIL);
-        pkt
+        super::encode_packet(cmd, payload)
     }
 
     pub fn send_position_control(&mut self, pos: f64) -> Result<()> {
@@ -499,8 +523,7 @@ impl SerialService {
     }
 
     pub fn send_emergency_stop(&mut self) -> Result<()> {
-        let pkt = Self::encode_packet(0xFF, &[0x01]);
-        self.send_data(&pkt)
+        self.queue_write(&super::emergency_stop_packet(), WorkerWrite::EmergencyStop)
     }
 
     pub fn reset_stats(&mut self) {
@@ -576,6 +599,47 @@ mod tests {
         let mut service = SerialService::default();
         assert!(service.send_data(b"ping").is_err());
         assert_eq!(service.status, ConnectionStatus::Disconnected);
+    }
+
+    #[test]
+    fn serial_emergency_stop_supersedes_position_commands_on_disconnect() {
+        let mut service = SerialService::new();
+        let mut next_write = service.connect_for_test();
+        service.send_position_control(12.0).unwrap();
+        service.send_emergency_stop().unwrap();
+        service.send_position_control(13.0).unwrap();
+        service.disconnect();
+        assert_eq!(next_write().unwrap(), super::super::emergency_stop_packet());
+        assert_eq!(next_write(), None);
+    }
+
+    #[test]
+    fn cancelling_serial_retry_never_reopens_the_old_target() {
+        let mut owner = SerialService::new();
+        owner.worker_errored.store(true, Ordering::Release);
+        let cancelled = owner.begin_connect();
+        assert!(owner.try_read_raw().is_empty());
+        assert_eq!(owner.status, ConnectionStatus::Connecting);
+        let mut service = SerialService::new();
+        let mut opens = 0;
+        let result = service.open_with_retry(
+            &cancelled,
+            || {
+                opens += 1;
+                Err::<(), _>(serialport::Error::new(
+                    serialport::ErrorKind::NoDevice,
+                    "offline",
+                ))
+            },
+            || {
+                owner.disconnect();
+                assert!(!owner.begin_connect().load(Ordering::Acquire));
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(opens, 1);
+        assert_eq!(service.status, ConnectionStatus::Disconnected);
+        assert_eq!(service.error_count, 0);
     }
 
     #[test]
@@ -658,7 +722,7 @@ mod tests {
     #[test]
     fn test_stop_flag_false_by_default() {
         let service = SerialService::default();
-        assert!(!service.stop_flag.load(Ordering::Acquire));
+        assert!(!service.worker_stop.flag.load(Ordering::Acquire));
     }
     #[test]
     fn test_worker_errored_false_by_default() {

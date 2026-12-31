@@ -1,5 +1,9 @@
 use eframe::egui;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+
+#[cfg(all(windows, feature = "gpui"))]
+pub(crate) mod desktop;
 
 use crate::file_ops::{open_text_file, save_text_file};
 use crate::i18n::Language;
@@ -360,7 +364,7 @@ impl Default for ToolSuiteApp {
 
 impl ToolSuiteApp {
     fn persist_preferences(&self) {
-        let _ = save_preferences(&AppPreferences {
+        if let Err(error) = save_preferences(&AppPreferences {
             language: self.language,
             dark_mode: self.dark_mode,
             ui_scale_percent: self
@@ -368,7 +372,9 @@ impl ToolSuiteApp {
                 .clamp(MIN_UI_SCALE_PERCENT, MAX_UI_SCALE_PERCENT),
             workflow_drawer_open: self.workflow_drawer_open,
             active_tool_key: self.active.storage_key().to_string(),
-        });
+        }) {
+            eprintln!("Failed to save tool preferences: {error}");
+        }
     }
 
     fn apply_ui_scale(&self, ctx: &egui::Context) {
@@ -478,21 +484,22 @@ impl ToolSuiteApp {
         }
     }
 
-    fn active_output_text(&self) -> Option<String> {
-        match self.active {
-            ActiveTool::At32BootEntry => self.at32_boot_entry.output_text().map(str::to_owned),
-            ActiveTool::Checksum => self.checksum.output_text().map(str::to_owned),
-            ActiveTool::Json => self.json.output_text().map(str::to_owned),
-            ActiveTool::Log => self.log.output_text().map(str::to_owned),
-            ActiveTool::UrlCodec => self.url_codec.output_text().map(str::to_owned),
-            ActiveTool::TimeConverter => self.time_converter.output_text().map(str::to_owned),
-            ActiveTool::Base64 => self.base64_tool.output_text().map(str::to_owned),
-            ActiveTool::UuidBatch => self.uuid_batch.output_text().map(str::to_owned),
-            ActiveTool::CsvCleaner => self.csv_cleaner.output_text().map(str::to_owned),
+    fn active_output_text(&self) -> Option<Cow<'_, str>> {
+        let output = match self.active {
+            ActiveTool::At32BootEntry => self.at32_boot_entry.output_text(),
+            ActiveTool::Checksum => self.checksum.output_text(),
+            ActiveTool::Json => self.json.output_text(),
+            ActiveTool::Log => self.log.output_text(),
+            ActiveTool::UrlCodec => self.url_codec.output_text(),
+            ActiveTool::TimeConverter => self.time_converter.output_text(),
+            ActiveTool::Base64 => self.base64_tool.output_text(),
+            ActiveTool::UuidBatch => self.uuid_batch.output_text(),
+            ActiveTool::CsvCleaner => self.csv_cleaner.output_text(),
             #[cfg(feature = "jwt")]
-            ActiveTool::JwtInspector => self.jwt_inspector.output_text(),
-            ActiveTool::RegexWorkbench => self.regex_workbench.output_text().map(str::to_owned),
-        }
+            ActiveTool::JwtInspector => return self.jwt_inspector.output_text().map(Cow::Owned),
+            ActiveTool::RegexWorkbench => self.regex_workbench.output_text(),
+        };
+        output.map(Cow::Borrowed)
     }
 
     fn clear_active_tool(&mut self) {
@@ -630,7 +637,7 @@ impl ToolSuiteApp {
             );
             return;
         };
-        ctx.copy_text(output);
+        ctx.copy_text(output.into_owned());
         self.set_status(self.language.tr("已复制当前结果", "Copied active output"));
     }
 
@@ -666,10 +673,14 @@ impl ToolSuiteApp {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                         for tab in ActiveTool::all() {
                             let selected = self.active == tab;
-                            let text = tab.label(self.language);
                             let icon = tab.icon_kind();
 
-                            let item_size = egui::vec2(138.0, 32.0);
+                            let label = ui.painter().layout_no_wrap(
+                                tab.label(self.language),
+                                egui::FontId::proportional(13.0),
+                                egui::Color32::PLACEHOLDER,
+                            );
+                            let item_size = egui::vec2(label.size().x + 44.0, 32.0);
                             let (rect, response) =
                                 ui.allocate_exact_size(item_size, egui::Sense::click());
                             let hovered = response.hovered();
@@ -727,14 +738,11 @@ impl ToolSuiteApp {
                             );
                             draw_tool_icon(painter, icon_rect, icon, icon_color);
 
-                            let text_pos = egui::pos2(rect.left() + 32.0, rect.center().y);
-                            painter.text(
-                                text_pos,
-                                egui::Align2::LEFT_CENTER,
-                                &text,
-                                egui::FontId::proportional(13.0),
-                                text_color,
+                            let text_pos = egui::pos2(
+                                rect.left() + 32.0,
+                                rect.center().y - label.size().y * 0.5,
                             );
+                            painter.galley(text_pos, label, text_color);
 
                             if response.clicked() {
                                 self.set_active_tool(tab);
@@ -802,12 +810,12 @@ impl ToolSuiteApp {
             };
             if open_input.clicked() {
                 self.open_input_file_for_active();
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             if ui.button(language.tr("加载示例", "Load Sample")).clicked() {
                 self.load_sample_for_active();
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             if ui
@@ -815,18 +823,18 @@ impl ToolSuiteApp {
                 .clicked()
             {
                 self.save_output_file_for_active();
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             if ui.button(language.tr("偏好设置", "Preferences")).clicked() {
                 self.show_preferences = true;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             ui.separator();
             if ui.button(language.tr("退出", "Quit")).clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
 
@@ -836,7 +844,7 @@ impl ToolSuiteApp {
                 .clicked()
             {
                 self.copy_output_for_active(ctx);
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
             if ui
                 .button(language.tr("清空当前工具", "Clear Active Tool"))
@@ -844,7 +852,7 @@ impl ToolSuiteApp {
             {
                 self.clear_active_tool();
                 self.set_status(language.tr("已清空当前工具", "Cleared active tool"));
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
 
@@ -859,7 +867,7 @@ impl ToolSuiteApp {
             };
             if ui.button(workflow_label).clicked() {
                 self.workflow_drawer_open = !self.workflow_drawer_open;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             let theme_label = if self.dark_mode {
@@ -869,7 +877,7 @@ impl ToolSuiteApp {
             };
             if ui.button(theme_label).clicked() {
                 self.dark_mode = !self.dark_mode;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             ui.separator();
@@ -892,14 +900,14 @@ impl ToolSuiteApp {
             ui.horizontal_wrapped(|ui| {
                 if ui.button(language.tr("应用缩放", "Apply Scale")).clicked() {
                     self.apply_pending_ui_scale();
-                    ui.close_menu();
+                    ui.close_kind(egui::UiKind::Menu);
                 }
                 if ui
                     .button(language.tr("重置为 150%", "Reset to 150%"))
                     .clicked()
                 {
                     self.reset_ui_scale();
-                    ui.close_menu();
+                    ui.close_kind(egui::UiKind::Menu);
                 }
             });
             if self.pending_ui_scale_percent != self.ui_scale_percent {
@@ -916,14 +924,14 @@ impl ToolSuiteApp {
                 egui::Button::new(language.tr("下一个工具", "Next Tool")).shortcut_text("Ctrl+Tab");
             if ui.add(next_button).clicked() {
                 self.cycle_active_tool(true);
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             let previous_button = egui::Button::new(language.tr("上一个工具", "Previous Tool"))
                 .shortcut_text("Ctrl+Shift+Tab");
             if ui.add(previous_button).clicked() {
                 self.cycle_active_tool(false);
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
 
             ui.separator();
@@ -933,7 +941,7 @@ impl ToolSuiteApp {
                     .clicked()
                 {
                     self.set_active_tool(tab);
-                    ui.close_menu();
+                    ui.close_kind(egui::UiKind::Menu);
                 }
             }
         });
@@ -941,18 +949,18 @@ impl ToolSuiteApp {
         ui.menu_button(language.tr("帮助", "Help"), |ui| {
             if ui.button(language.tr("关于", "About")).clicked() {
                 self.show_about = true;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
             if ui.button(language.tr("快捷键", "Shortcuts")).clicked() {
                 self.show_shortcuts = true;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
             if ui.button(language.tr("文档", "Documentation")).clicked() {
                 ctx.open_url(egui::OpenUrl {
                     url: resolve_docs_url(),
                     new_tab: true,
                 });
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
 
@@ -962,14 +970,14 @@ impl ToolSuiteApp {
                 .clicked()
             {
                 self.language = Language::Zh;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
             if ui
                 .selectable_label(self.language == Language::En, "English")
                 .clicked()
             {
                 self.language = Language::En;
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
     }
@@ -1291,10 +1299,6 @@ impl eframe::App for ToolSuiteApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(
             self.effective_repaint_interval_ms(ctx),
         ));
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.persist_preferences();
     }
 }
 

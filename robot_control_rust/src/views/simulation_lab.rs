@@ -7,7 +7,6 @@ use egui_plot::{Line, Plot, PlotPoints};
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let theme = state.theme.clone();
     let lang = state.lang();
-    state.simulation.poll();
 
     page_header(ui, Tr::tab_simulation_lab(lang), "simulation");
     egui::ScrollArea::vertical()
@@ -106,7 +105,7 @@ fn show_run_controls(ui: &mut Ui, sim: &mut SimulationLabState, lang: crate::i18
     ui.add(
         egui::ProgressBar::new(sim.progress.clamp(0.0, 1.0))
             .desired_width(f32::INFINITY)
-            .show_percentage(),
+            .text(format!("{}%", (sim.progress.clamp(0.0, 1.0) * 100.0) as u8)),
     );
 }
 
@@ -176,8 +175,8 @@ fn show_metrics(
             .height(220.0)
             .legend(egui_plot::Legend::default())
             .show(ui, |plot_ui| {
-                plot_ui.line(Line::new(speed_points).name("omega_m"));
-                plot_ui.line(Line::new(ref_points).name("speed_ref"));
+                plot_ui.line(Line::new("omega_m", speed_points));
+                plot_ui.line(Line::new("speed_ref", ref_points));
             });
     } else if sim.running {
         let time = ui.ctx().input(|i| i.time);
@@ -311,6 +310,23 @@ fn preview_text(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_text_reaches_100_only_on_completion() {
+        for (progress, expected) in [(0.9999, "99%"), (1.0_f32.next_down(), "99%"), (1.0, "100%")] {
+            let ctx = egui::Context::default();
+            let mut state = SimulationLabState::new();
+            state.progress = progress;
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_run_controls(ui, &mut state, crate::i18n::Language::English);
+                });
+            });
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.text() == expected)
+            }));
+        }
+    }
 
     #[test]
     fn preview_text_truncates_by_chars() {

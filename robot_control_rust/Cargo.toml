@@ -2,6 +2,7 @@
 name = "robot_control_rust"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 description = "Robot Control System — High-performance desktop workspace"
 license.workspace = true
 rust-version.workspace = true
@@ -23,7 +24,8 @@ path = "src/bin/robot_control_mcp.rs"
 required-features = ["mcp"]
 
 [features]
-default = ["hardware", "llm", "mcp"]
+default = ["hardware", "llm", "mcp", "gpui"]
+gpui = ["dep:gpui", "dep:desktop_ui"]
 hardware = ["dep:serialport"]
 llm = ["dep:ureq"]
 mcp = ["dep:rmcp", "dep:tokio", "dep:schemars"]
@@ -62,6 +64,10 @@ schemars = { workspace = true, optional = true }
 
 [dev-dependencies]
 mockall = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+gpui = { workspace = true, optional = true }
+desktop_ui = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winres = { workspace = true }

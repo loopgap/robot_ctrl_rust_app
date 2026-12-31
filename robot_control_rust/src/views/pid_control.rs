@@ -30,7 +30,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 )
                 .clicked()
             {
-                state.control.toggle_running();
+                state.toggle_running();
             }
 
             let estop_widget = egui::Button::new(

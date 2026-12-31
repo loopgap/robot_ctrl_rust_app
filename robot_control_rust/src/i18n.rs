@@ -50,6 +50,35 @@ macro_rules! tr_fmt {
 
 pub struct Tr;
 
+#[cfg(all(windows, feature = "gpui"))]
+impl Tr {
+    tr!(serial_current, "Serial current", "串口电流");
+    tr!(
+        connect_for_samples,
+        "Connect a serial device to view current",
+        "连接串口设备，查看电流曲线"
+    );
+    tr!(
+        waiting_for_samples,
+        "Waiting for a valid state frame",
+        "等待有效的状态帧"
+    );
+    tr!(last_samples, "Recent samples", "最近采样");
+    tr!(full_editor, "Full workspace", "完整工作区");
+    tr!(traffic, "Traffic", "收发记录");
+    tr!(
+        empty_traffic,
+        "Sent and received data will appear here.",
+        "收发数据后，记录将显示在这里。"
+    );
+    tr!(channel_settings, "Channel settings", "通道设置");
+    tr!(control_loop, "Control loop", "控制回路");
+    tr!(more_settings, "Advanced settings", "高级设置");
+    tr!(editor_tools, "Specialized tools", "专业工具");
+    tr!(navigation, "Menu", "菜单");
+    tr!(open_terminal, "Open terminal", "打开终端");
+}
+
 impl Tr {
     tr!(app_title, "Robot Control Suite", "机器人控制调试套件");
     tr!(connect, "Connect", "连接");
@@ -62,8 +91,16 @@ impl Tr {
     tr!(start, "Start", "启动");
     tr!(stop, "Stop", "停止");
     tr!(error_label, "Error", "错误");
+    tr!(connecting, "Connecting…", "连接中…");
     tr!(connected, "Connected", "已连接");
     tr!(disconnected, "Disconnected", "已断开");
+    tr!(hardware_fault, "Hardware fault", "硬件故障");
+    tr!(
+        target_changed,
+        "Connection target changed.",
+        "连接目标已更改。"
+    );
+    tr!(connect_failed, "Connect failed", "连接失败");
     tr!(tab_dashboard, "Dashboard", "仪表盘");
     tr!(tab_connections, "Connections", "连接管理");
     tr!(tab_terminal, "Terminal", "终端调试");
@@ -122,7 +159,30 @@ impl Tr {
     tr!(refresh_ports, "Refresh Ports", "刷新端口");
     tr!(start_control, "Start Control", "启动控制");
     tr!(stop_control, "Stop Control", "停止控制");
+    tr!(control_started, "Control started", "控制已启动");
+    tr!(control_stopped, "Control stopped", "控制已停止");
+    tr!(
+        control_link_lost,
+        "Connection lost. Local control stopped.",
+        "连接中断，本地控制已停止。"
+    );
     tr!(emergency_stop, "E-STOP", "急停");
+    tr!(
+        estop_local,
+        "E-stop is local only. No device connected.",
+        "仅停止本地控制，未连接设备。"
+    );
+    tr!(estop_queued, "E-stop queued", "急停指令已入队");
+    tr!(
+        estop_partial,
+        "E-stop queued on some interfaces only. Motor may still be running!",
+        "部分接口急停入队失败，电机可能仍在运行！"
+    );
+    tr!(
+        estop_failed,
+        "E-stop failed on all interfaces. Motor may still be running!",
+        "所有接口急停入队失败，电机可能仍在运行！"
+    );
     tr!(protocol, "Protocol", "协议类型");
     tr!(serial_config, "Serial Port Configuration", "串口配置");
     tr!(tcp_config, "TCP Configuration", "TCP 配置");
@@ -139,7 +199,18 @@ impl Tr {
     tr!(parity, "Parity", "校验位");
     tr!(flow_control, "Flow Control", "流控");
     tr!(available_ports, "Available Ports", "可用端口");
+    tr!(scanning_ports, "Scanning ports…", "正在扫描串口…");
     tr!(no_ports_found, "No serial ports found.", "未发现串口设备。");
+    tr!(
+        choose_serial_port,
+        "No serial port selected. Click Refresh ports, choose one, then connect.",
+        "请先刷新端口，选择串口后再连接。"
+    );
+    tr!(
+        serial_port_unavailable,
+        "Selected serial port is no longer available. Click Refresh ports.",
+        "所选串口已不可用，请刷新端口。"
+    );
     tr!(mode, "Mode", "模式");
     tr!(client, "Client", "客户端");
     tr!(server, "Server", "服务端");
@@ -532,6 +603,8 @@ impl Tr {
     tr!(use_first_btn, "Use first", "使用第一个");
     tr!(resume_retry, "Resume retry", "恢复重试");
     tr!(stop_retry, "Stop retry", "停止重试");
+    tr!(retry_paused, "Reconnect paused", "已暂停自动重连");
+    tr!(retry_resumed, "Auto reconnect resumed", "已恢复自动重连");
     tr!(retry_now, "Retry now", "立即重试");
     tr!(canopen_fd_builder, "CAN FD Frame Builder", "CAN FD 帧构建");
     tr!(canopen_log_label, "CANopen Log", "CANopen 日志");
@@ -556,6 +629,21 @@ impl Tr {
         "PDO / Heartbeat / EMCY 工具"
     );
     tr_fmt!(found_ports(n: usize), "Found {} ports", "发现 {} 个端口");
+    tr_fmt!(
+        port_selected(port: &str),
+        "Serial port auto-selected: {}",
+        "已自动选择串口 {}"
+    );
+    tr_fmt!(
+        scan_cooldown(seconds: f32),
+        "Port scan cooling down. Retry in {:.1}s",
+        "请在 {:.1} 秒后重新扫描串口"
+    );
+    tr_fmt!(
+        retry_exhausted(attempts: u32),
+        "Auto-reconnect stopped after {} failures. Connect manually to retry.",
+        "自动重连已失败 {} 次，请手动连接。"
+    );
     tr_fmt!(sent_bytes(n: usize), "Sent {} bytes", "已发送 {} 字节");
     tr_fmt!(send_error(e: &str), "Send error: {}", "发送失败: {}");
     tr_fmt!(
@@ -733,6 +821,7 @@ mod tests {
     #[test]
     fn connection_translations_nonempty() {
         let keys: &[(fn(Language) -> &'static str, &str)] = &[
+            (Tr::hardware_fault, "hardware_fault"),
             (Tr::serial_config, "serial_config"),
             (Tr::tcp_config, "tcp_config"),
             (Tr::udp_config, "udp_config"),

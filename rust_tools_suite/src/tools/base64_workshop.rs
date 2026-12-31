@@ -12,7 +12,7 @@ use crate::workflow::{LoopState, LoopStep};
 /// 支持标准 Base64、URL 安全 Base64、MIME Base64 等变体。
 #[derive(Default)]
 pub struct Base64Tool {
-    input: String,
+    pub(crate) input: String,
     output: String,
     use_urlsafe: bool,
     detail: String,
@@ -36,7 +36,7 @@ impl Base64Tool {
     }
 
     pub fn output_text(&self) -> Option<&str> {
-        if self.output.trim().is_empty() {
+        if self.output.is_empty() {
             None
         } else {
             Some(&self.output)
@@ -216,7 +216,7 @@ impl Base64Tool {
         }
     }
 
-    fn encode(&mut self, lang: Language) {
+    pub(crate) fn encode(&mut self, lang: Language) {
         self.output = self.engine().encode(self.input.as_bytes());
         self.executed = true;
         self.verified = true;
@@ -224,7 +224,7 @@ impl Base64Tool {
         self.detail = lang.tr("编码成功", "Encode success");
     }
 
-    fn decode(&mut self, lang: Language) {
+    pub(crate) fn decode(&mut self, lang: Language) {
         self.executed = true;
         self.exported = false;
         let sanitized_input = self.input.replace(&[' ', '\r', '\n', '\t'][..], "");
@@ -264,6 +264,14 @@ mod tests {
         };
         tool.encode(Language::Zh);
         assert_eq!(tool.output, "aGVsbG8=");
+    }
+
+    #[test]
+    fn decoded_whitespace_can_be_exported() {
+        let mut tool = Base64Tool::default();
+        tool.load_input("IA==".into());
+        tool.decode(Language::En);
+        assert_eq!(tool.output_text(), Some(" "));
     }
 
     #[test]

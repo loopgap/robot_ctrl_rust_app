@@ -9,8 +9,8 @@
 
 | 格式 | 示例 | 说明 |
 |------|------|------|
-| `vMAJOR.MINOR.PATCH` | `v0.1.9` | 正式版本 |
-| `vMAJOR.MINOR.PATCH-PRERELEASE` | `v0.1.9-beta.1` | 预发布版本 |
+| `vMAJOR.MINOR.PATCH` | `v0.3.1` | 正式版本 |
+| `vMAJOR.MINOR.PATCH-PRERELEASE` | `v0.3.1-beta.1` | 预发布版本 |
 
 **语义化版本 (SemVer):**
 - **MAJOR**: 不兼容的 API 变更
@@ -36,7 +36,13 @@
 |----------|----------|------|
 | **DEB 安装包** | `robot_control_suite_{VERSION}_amd64.deb` | Debian/Ubuntu 系统安装包 |
 
-### 2.3 校验文件
+### 2.3 macOS 工件
+
+| 工件类型 | 命名格式 | 说明 |
+|----------|----------|------|
+| **通用压缩包** | `robot_control_suite_{VERSION}_macos_universal.tar.gz` | 两个程序均经 `lipo -verify_arch arm64 x86_64` 检查，支持 Apple silicon 与 Intel |
+
+### 2.4 校验文件
 
 | 工件类型 | 命名格式 | 说明 |
 |----------|----------|------|
@@ -46,20 +52,13 @@
 
 ## 3. 工件命名规则 / Naming Convention
 
-```
-robot_control_suite_{VERSION}_{PLATFORM}_arttype.{ext}
+文件名中的 `{VERSION}` 取自版本标签，去掉开头的 `v`，保留预发布后缀。以下示例使用 `v0.3.1`。
 
-VERSION:   v0.1.9 (不含 v 前缀用于文件名)
-PLATFORM:  windows_x64 | amd64 (Linux)
-ARTYPE:    setup | portable | deb
-EXT:       exe | zip | deb | txt
 ```
-
-**示例:**
-```
-robot_control_suite_0.1.9_windows_x64-setup.exe
-robot_control_suite_0.1.9_windows_x64_portable.zip
-robot_control_suite_0.1.9_amd64.deb
+robot_control_suite_0.3.1_windows_x64-setup.exe
+robot_control_suite_0.3.1_windows_x64_portable.zip
+robot_control_suite_0.3.1_amd64.deb
+robot_control_suite_0.3.1_macos_universal.tar.gz
 checksums-sha256.txt
 ```
 
@@ -71,13 +70,13 @@ checksums-sha256.txt
 
 | 检查项 | 命令/工具 | 通过标准 |
 |--------|-----------|----------|
-| 代码格式 | `cargo fmt --check` | 0 errors |
-| 静态分析 | `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
-| 单元测试 | `cargo test --workspace` | 全部通过 |
-| 文档构建 | `cargo doc --workspace --no-deps` | 0 warnings |
+| 代码格式 | `cargo fmt --all -- --check` | 0 errors |
+| 静态分析 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | 0 warnings |
+| 单元测试 | `cargo test --locked --workspace` | 全部通过 |
+| 文档构建 | `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps` | 0 warnings |
 | 安全审计 | `cargo audit` | 0 vulnerabilities |
 | 依赖策略 | `cargo deny check` | 0 errors |
-| Release Notes | `rusktask release-notes validate` | 结构完整 |
+| Release Notes | `rusktask release-notes validate --file <path> --mode release` | 内容有效且已勾选 preflight |
 
 ### 4.2 发布后验证
 
@@ -95,46 +94,34 @@ checksums-sha256.txt
 ```
 v{MAJOR}.{MINOR}.{PATCH}
 ```
-示例: `v0.1.9`
+示例为 `v0.3.1`。
 
-### 5.2 Tag 必须来自 develop 分支
-Release workflow 的 `verify-tag` job 会验证：
+### 5.2 版本与提交校验
+
+`verify-tag` 检查版本与根目录 `Cargo.toml` 中的 `workspace.package.version` 一致，允许预发布后缀。预演检出触发时的提交，正式发布检出 `refs/tags/{TAG}`。两种模式均要求该提交可从 `origin/develop` 到达，后续任务使用校验通过的提交 SHA。
+
 ```bash
 git merge-base --is-ancestor HEAD origin/develop
 ```
 
 ### 5.3 Release Notes
-- 文件路径: `release_notes/RELEASE_NOTES_{TAG}.md`
-- 必须包含: Highlights, Fixes, Verification
-- 必须通过: `rusktask release-notes validate --mode release`
+
+- 发布说明保存为 `release_notes/RELEASE_NOTES_{TAG}.md`。
+- 正文包含 Highlights、Fixes 和 Verification，按第 4.1 节的命令校验。
 
 ---
 
-## 6. 发布流程 / Release Flow
+## 6. 预演与发布 / Release Flow
+
+先更新工作区版本、锁文件与发布说明，执行 `.\scripts\task.ps1 preflight`（Windows）或 `./scripts/ubuntu/task.sh preflight`（Linux）。按实测结果填写发布说明，提交并推送到 `develop` 后开始预演。
 
 ```powershell
-# 1. 确保 develop 分支最新
-git checkout develop && git pull --ff-only origin develop
-
-# 2. 运行本地预检
-./scripts/ubuntu/task.sh preflight  # Linux
-.\scripts\windows\task.ps1 preflight  # Windows
-
-# 3. 更新版本和 Release Notes
-#    编辑 Cargo.toml 中的版本号
-#    创建/更新 release_notes/RELEASE_NOTES_vX.Y.Z.md
-
-# 4. 提交并打 tag
-git add -A && git commit -m "chore(release): bump version to vX.Y.Z"
-git tag vX.Y.Z && git push origin develop --tags
-
-# 5. GitHub Actions 自动构建和发布
-#    - verify-tag: 验证 tag 格式和分支祖先
-#    - quality-gate: 运行所有质量检查
-#    - build-windows: 构建 Windows 工件
-#    - build-linux: 构建 Linux 工件
-#    - publish-release: 上传工件到 GitHub Release
+gh workflow run release.yml --ref develop -f tag_name=v0.3.1 -f rehearsal=true
 ```
+
+预演可在创建标签前运行。验收时核对提交 SHA、三个平台的构建结果和 `verify-artifacts` 的四项工件及校验和，并确认 `publish-release` 和 `publish-draft-on-failure` 均已跳过。
+
+正式发布时，给已验收的提交创建版本标签并单独推送该标签。手动重跑正式发布时指定已有标签，`rehearsal` 默认为 `false`。
 
 ---
 
@@ -146,6 +133,10 @@ git tag vX.Y.Z && git push origin develop --tags
 
 ### Linux
 - [ ] `robot_control_suite_{VERSION}_amd64.deb` 存在
+
+### macOS
+
+- [ ] `robot_control_suite_{VERSION}_macos_universal.tar.gz` 存在，两个程序均包含 arm64 和 x86_64 架构
 
 ### 校验
 - [ ] `checksums-sha256.txt` 存在
@@ -176,4 +167,4 @@ git tag vX.Y.Z && git push origin develop --tags
 
 ---
 
-*本文档由 Robot Control Suite 团队维护，最后更新: 2026-09-26*
+*本文档由 Robot Control Suite 团队维护，最后更新于 2026-12-31。*

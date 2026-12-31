@@ -125,8 +125,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 .map(|(i, &loss)| [i as f64, loss])
                 .collect();
 
-            let loss_line = Line::new(loss_points)
-                .name(Tr::loss_label(lang))
+            let loss_line = Line::new(Tr::loss_label(lang), loss_points)
                 .color(theme.accent_orange)
                 .width(1.5_f32);
 

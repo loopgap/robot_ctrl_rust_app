@@ -11,9 +11,9 @@ use crate::workflow::{LoopState, LoopStep};
 /// 支持自定义分隔符和编码格式。
 #[derive(Default)]
 pub struct CsvCleanerTool {
-    input: String,
+    pub(crate) input: String,
     output: String,
-    dedup: bool,
+    pub(crate) dedup: bool,
     detail: String,
     executed: bool,
     verified: bool,
@@ -200,7 +200,7 @@ impl CsvCleanerTool {
         ]
     }
 
-    fn execute(&mut self, lang: Language) {
+    pub(crate) fn execute(&mut self, lang: Language) {
         self.executed = true;
         self.exported = false;
 

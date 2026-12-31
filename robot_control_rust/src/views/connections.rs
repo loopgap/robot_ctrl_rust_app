@@ -8,16 +8,95 @@ use egui::{self, Color32, RichText, Ui};
 const CONN_LABEL_WIDTH: f32 = 140.0;
 const CONN_INPUT_WIDTH: f32 = 240.0;
 
-/// True while a background connect worker owns the active target. The status
-/// field also reports `Connecting`, but this guard closes the short window
-/// between clicking Connect and the worker updating the status.
-fn connect_in_progress(state: &AppState) -> bool {
-    match state.conn.active_conn {
+pub(crate) fn connection_status(state: &AppState) -> (ConnectionStatus, &'static str, Color32) {
+    let pending = match state.conn.active_conn {
         ConnectionType::Serial | ConnectionType::Usb | ConnectionType::ModbusRtu => {
             state.conn.serial_connect_in_progress
         }
         ConnectionType::Tcp | ConnectionType::ModbusTcp => state.conn.tcp_connect_in_progress,
         ConnectionType::Udp | ConnectionType::Can | ConnectionType::CanFd => false,
+    };
+    let status = if pending {
+        ConnectionStatus::Connecting
+    } else {
+        state.active_status()
+    };
+    let theme = &state.theme;
+    let color = match status {
+        ConnectionStatus::Connecting => theme.status_warn,
+        ConnectionStatus::Connected => theme.connected_color,
+        ConnectionStatus::Disconnected => theme.disconnected_color,
+        ConnectionStatus::Error | ConnectionStatus::HardwareFault => theme.status_error,
+    };
+    (status, connection_status_label(status, state.lang()), color)
+}
+
+pub(super) fn connection_status_label(status: ConnectionStatus, lang: Language) -> &'static str {
+    match status {
+        ConnectionStatus::Connecting => Tr::connecting(lang),
+        ConnectionStatus::Connected => Tr::connected(lang),
+        ConnectionStatus::Disconnected => Tr::disconnected(lang),
+        ConnectionStatus::Error => Tr::error_label(lang),
+        ConnectionStatus::HardwareFault => Tr::hardware_fault(lang),
+    }
+}
+
+pub(crate) fn connection_button(
+    ui: &mut Ui,
+    state: &mut AppState,
+    status: ConnectionStatus,
+    size: f32,
+) {
+    let lang = state.lang();
+    let (label, color, tip) = match status {
+        ConnectionStatus::Connecting => (
+            if lang == Language::Chinese {
+                "取消连接"
+            } else {
+                "Cancel"
+            },
+            state.theme.status_warn,
+            if lang == Language::Chinese {
+                "停止当前连接尝试并回到断开状态"
+            } else {
+                "Stop the pending connect attempt and return to disconnected"
+            },
+        ),
+        ConnectionStatus::Connected => (
+            Tr::disconnect(lang),
+            state.theme.status_error,
+            if lang == Language::Chinese {
+                "断开当前目标并停止自动重连"
+            } else {
+                "Disconnect the current target and stop auto-reconnect"
+            },
+        ),
+        _ => (
+            Tr::connect(lang),
+            state.theme.accent_blue,
+            if lang == Language::Chinese {
+                "连接当前活动通道"
+            } else {
+                "Connect to the active target"
+            },
+        ),
+    };
+    if ui
+        .button(RichText::new(label).size(size).color(color))
+        .on_hover_text(tip)
+        .clicked()
+    {
+        toggle_connection(state, status);
+    }
+}
+
+fn toggle_connection(state: &mut AppState, status: ConnectionStatus) {
+    match status {
+        ConnectionStatus::Connected | ConnectionStatus::Connecting => state.disconnect_active(),
+        _ => {
+            // AppState reports connection errors and updates the shared status line.
+            let _ = state.connect_active();
+        }
     }
 }
 
@@ -30,18 +109,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         ui.label(RichText::new(Tr::protocol(lang)).size(14.0).strong());
         ui.add_space(6.0);
 
-        let conn_types = ConnectionType::all();
+        let mut selected = state.conn.active_conn;
         let combo_w = ui.available_width().clamp(180.0, 300.0);
         egui::ComboBox::from_id_salt("conn_type_combo")
-            .selected_text(format!("{}", conn_types[state.ui.conn_type_idx]))
+            .selected_text(selected.to_string())
             .width(combo_w)
             .show_ui(ui, |ui| {
-                for (i, ct) in conn_types.iter().enumerate() {
-                    ui.selectable_value(&mut state.ui.conn_type_idx, i, format!("{}", ct));
+                for &kind in ConnectionType::all() {
+                    ui.selectable_value(&mut selected, kind, kind.to_string());
                 }
             });
 
-        state.set_active_connection(conn_types[state.ui.conn_type_idx]);
+        state.set_active_connection(selected);
     });
 
     ui.add_space(10.0);
@@ -80,9 +159,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
     ui.add_space(10.0);
 
-    let status = state.active_status();
-    let connected = status.is_connected();
-    let connecting = status == ConnectionStatus::Connecting || connect_in_progress(state);
+    let (status, status_text, status_color) = connection_status(state);
     settings_card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
@@ -97,28 +174,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             );
             ui.label(RichText::new(format!("{}", state.conn.active_conn)).strong());
 
-            let (status_text, status_color) = if connecting {
-                (
-                    if lang == Language::Chinese {
-                        "连接中..."
-                    } else {
-                        "Connecting..."
-                    }
-                    .to_string(),
-                    theme.status_warn,
-                )
-            } else if connected {
-                (Tr::connected(lang).to_string(), theme.connected_color)
-            } else if status.is_error() {
-                (format!("{}", status), theme.status_error)
-            } else {
-                (Tr::disconnected(lang).to_string(), theme.disconnected_color)
-            };
             ui.horizontal(|ui| {
                 ui.colored_label(status_color, "●");
                 ui.label(RichText::new(status_text).color(status_color).strong());
             });
-            if connecting {
+            if status == ConnectionStatus::Connecting {
                 ui.spinner();
             }
         });
@@ -127,83 +187,15 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
-            if connecting {
-                let cancel = ui
-                    .button(if lang == Language::Chinese {
-                        "取消连接"
-                    } else {
-                        "Cancel"
-                    })
-                    .on_hover_text(if lang == Language::Chinese {
-                        "停止当前连接尝试并回到断开状态"
-                    } else {
-                        "Stop the pending connect attempt and return to disconnected"
-                    });
-                if cancel.clicked() {
-                    state.disconnect_active();
-                    state.status_message = if lang == Language::Chinese {
-                        "已取消连接".into()
-                    } else {
-                        "Connection cancelled".into()
-                    };
-                }
-            } else if connected {
-                let disconnect = ui
-                    .button(
-                        RichText::new(Tr::disconnect(lang))
-                            .size(15.0)
-                            .color(theme.status_error),
-                    )
-                    .on_hover_text(if lang == Language::Chinese {
-                        "断开当前目标并停止自动重连"
-                    } else {
-                        "Disconnect the current target and stop auto-reconnect"
-                    });
-                if disconnect.clicked() {
-                    state.disconnect_active();
-                    state.status_message =
-                        format!("{} {}", state.conn.active_conn, Tr::disconnected(lang));
-                }
-            } else {
-                let connect = ui
-                    .button(
-                        RichText::new(Tr::connect(lang))
-                            .size(15.0)
-                            .color(theme.accent_blue),
-                    )
-                    .on_hover_text(if lang == Language::Chinese {
-                        "使用上方配置连接当前目标"
-                    } else {
-                        "Connect the current target using the settings above"
-                    });
-                if connect.clicked() {
-                    match state.connect_active() {
-                        Ok(()) => {
-                            state.status_message = if state.active_status().is_connected() {
-                                format!("{} {}!", state.conn.active_conn, Tr::connected(lang))
-                            } else {
-                                format!("Connecting: {}", state.conn.active_conn)
-                            }
-                        }
-                        Err(e) => state.report_error(format!("{}: {}", Tr::error_label(lang), e)),
-                    }
-                }
-            }
+            connection_button(ui, state, status, 15.0);
 
             ui.separator();
+            let mut enabled = state.ui.auto_reconnect_enabled;
             if ui
-                .checkbox(
-                    &mut state.ui.auto_reconnect_enabled,
-                    Tr::reconnect_after_drop(lang),
-                )
+                .checkbox(&mut enabled, Tr::reconnect_after_drop(lang))
                 .changed()
             {
-                if state.ui.auto_reconnect_enabled {
-                    state.conn.resume_auto_reconnect();
-                    state.conn.arm_auto_reconnect();
-                } else {
-                    state.conn.clear_reconnect_schedule();
-                }
+                state.set_auto_reconnect_enabled(enabled);
             }
             ui.label(Tr::interval_ms_label(lang));
             ui.add(
@@ -280,30 +272,28 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
 }
 
-fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
+fn show_port_picker(ui: &mut Ui, state: &mut AppState, id: &str) {
     let lang = state.lang();
-    ui.label(RichText::new(Tr::serial_config(lang)).size(15.0).strong());
-    ui.add_space(10.0);
-
-    // 端口选择
     ui.horizontal_wrapped(|ui| {
         ui.label(format!("{}:", Tr::port(lang)));
-        egui::ComboBox::from_id_salt("serial_port_combo")
-            .selected_text(if state.conn.serial.config.port_name.is_empty() {
+        let ports = &state.conn.available_ports;
+        let mut selected = state.conn.serial.config.port_name.as_str();
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(if selected.is_empty() {
                 Tr::select_port(lang)
             } else {
-                &state.conn.serial.config.port_name
+                selected
             })
             .width(220.0)
             .show_ui(ui, |ui| {
-                for port in &state.conn.available_ports {
-                    ui.selectable_value(
-                        &mut state.conn.serial.config.port_name,
-                        port.clone(),
-                        port,
-                    );
+                for port in ports {
+                    ui.selectable_value(&mut selected, port.as_str(), port);
                 }
             });
+        if selected != state.conn.serial.config.port_name {
+            let port = selected.to_owned();
+            state.set_serial_port(&port);
+        }
         let refresh = ui.add_enabled(
             !state.conn.port_scan_in_progress,
             egui::Button::new(Tr::refresh(lang)),
@@ -327,9 +317,16 @@ fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
             && !state.conn.available_ports.is_empty()
             && ui.button(Tr::use_first_btn(lang)).clicked()
         {
-            state.conn.serial.config.port_name = state.conn.available_ports[0].clone();
+            state.set_serial_port(&state.conn.available_ports[0].clone());
         }
     });
+}
+
+fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
+    let lang = state.lang();
+    ui.label(RichText::new(Tr::serial_config(lang)).size(15.0).strong());
+    ui.add_space(10.0);
+    show_port_picker(ui, state, "serial_port_combo");
 
     if !state.conn.serial.config.port_name.trim().is_empty() {
         let info =
@@ -364,23 +361,21 @@ fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
     ui.horizontal_wrapped(|ui| {
         ui.label(format!("{}:", Tr::baud_rate(lang)));
         let bauds = SerialConfig::baud_rates();
+        let mut selected = state.conn.serial.config.baud_rate;
         egui::ComboBox::from_id_salt("baud_combo")
-            .selected_text(format!("{}", state.conn.serial.config.baud_rate))
+            .selected_text(selected.to_string())
             .width(130.0)
             .show_ui(ui, |ui| {
-                for (i, &baud) in bauds.iter().enumerate() {
-                    if ui
-                        .selectable_value(&mut state.ui.serial_baud_idx, i, format!("{}", baud))
-                        .clicked()
-                    {
-                        state.conn.serial.config.baud_rate = baud;
-                    }
+                for &baud in bauds {
+                    ui.selectable_value(&mut selected, baud, baud.to_string());
                 }
             });
+        state.set_baud_rate(selected);
     });
 
     ui.add_space(10.0);
 
+    let mut changed = false;
     egui::Grid::new("serial_params_grid")
         .num_columns(2)
         .spacing([20.0, 12.0])
@@ -392,11 +387,13 @@ fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
                 .width(70.0)
                 .show_ui(ui, |ui| {
                     for &d in SerialConfig::data_bits_options() {
-                        ui.selectable_value(
-                            &mut state.conn.serial.config.data_bits,
-                            d,
-                            format!("{}", d),
-                        );
+                        changed |= ui
+                            .selectable_value(
+                                &mut state.conn.serial.config.data_bits,
+                                d,
+                                d.to_string(),
+                            )
+                            .changed();
                     }
                 });
 
@@ -409,11 +406,13 @@ fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
                 .width(70.0)
                 .show_ui(ui, |ui| {
                     for &s in SerialConfig::stop_bits_options() {
-                        ui.selectable_value(
-                            &mut state.conn.serial.config.stop_bits,
-                            s,
-                            format!("{}", s),
-                        );
+                        changed |= ui
+                            .selectable_value(
+                                &mut state.conn.serial.config.stop_bits,
+                                s,
+                                s.to_string(),
+                            )
+                            .changed();
                     }
                 });
             ui.end_row();
@@ -425,7 +424,13 @@ fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
                 .width(110.0)
                 .show_ui(ui, |ui| {
                     for &p in SerialConfig::parity_options() {
-                        ui.selectable_value(&mut state.conn.serial.config.parity, p.to_string(), p);
+                        changed |= ui
+                            .selectable_value(
+                                &mut state.conn.serial.config.parity,
+                                p.to_string(),
+                                p,
+                            )
+                            .changed();
                     }
                 });
 
@@ -438,15 +443,21 @@ fn show_serial_config(ui: &mut Ui, state: &mut AppState) {
                 .width(170.0)
                 .show_ui(ui, |ui| {
                     for &fc in SerialConfig::flow_control_options() {
-                        ui.selectable_value(
-                            &mut state.conn.serial.config.flow_control,
-                            fc.to_string(),
-                            fc,
-                        );
+                        changed |= ui
+                            .selectable_value(
+                                &mut state.conn.serial.config.flow_control,
+                                fc.to_string(),
+                                fc,
+                            )
+                            .changed();
                     }
                 });
             ui.end_row();
         });
+
+    if changed {
+        state.connection_settings_changed();
+    }
 
     // 可用端口列表
     ui.add_space(12.0);
@@ -466,6 +477,7 @@ fn show_tcp_config(ui: &mut Ui, state: &mut AppState) {
     ui.label(RichText::new(Tr::tcp_config(lang)).size(15.0).strong());
     ui.add_space(10.0);
 
+    let mut changed = false;
     egui::Grid::new("tcp_config_grid")
         .num_columns(2)
         .spacing([20.0, 12.0])
@@ -475,8 +487,12 @@ fn show_tcp_config(ui: &mut Ui, state: &mut AppState) {
                 egui::Label::new(format!("{}:", Tr::mode(lang))),
             );
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.ui.tcp_is_server, false, Tr::client(lang));
-                ui.selectable_value(&mut state.ui.tcp_is_server, true, Tr::server(lang));
+                changed |= ui
+                    .selectable_value(&mut state.ui.tcp_is_server, false, Tr::client(lang))
+                    .changed();
+                changed |= ui
+                    .selectable_value(&mut state.ui.tcp_is_server, true, Tr::server(lang))
+                    .changed();
             });
             ui.end_row();
 
@@ -484,18 +500,26 @@ fn show_tcp_config(ui: &mut Ui, state: &mut AppState) {
                 [CONN_LABEL_WIDTH, 20.0],
                 egui::Label::new(format!("{}:", Tr::host(lang))),
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut state.ui.tcp_host).desired_width(CONN_INPUT_WIDTH),
-            );
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut state.ui.tcp_host)
+                        .desired_width(CONN_INPUT_WIDTH),
+                )
+                .changed();
             ui.end_row();
 
             ui.add_sized(
                 [CONN_LABEL_WIDTH, 20.0],
                 egui::Label::new(format!("{}:", Tr::port(lang))),
             );
-            ui.add(egui::TextEdit::singleline(&mut state.ui.tcp_port_text).desired_width(120.0));
+            changed |= ui
+                .add(egui::TextEdit::singleline(&mut state.ui.tcp_port_text).desired_width(120.0))
+                .changed();
             ui.end_row();
         });
+    if changed {
+        state.connection_settings_changed();
+    }
 
     if state.conn.tcp.is_connected() && !state.conn.tcp.connected_clients.is_empty() {
         ui.add_space(8.0);
@@ -512,6 +536,7 @@ fn show_udp_config(ui: &mut Ui, state: &mut AppState) {
     ui.label(RichText::new(Tr::udp_config(lang)).size(15.0).strong());
     ui.add_space(10.0);
 
+    let mut changed = false;
     egui::Grid::new("udp_config_grid")
         .num_columns(2)
         .spacing([20.0, 12.0])
@@ -520,30 +545,41 @@ fn show_udp_config(ui: &mut Ui, state: &mut AppState) {
                 [CONN_LABEL_WIDTH, 20.0],
                 egui::Label::new(format!("{}:", Tr::local_port(lang))),
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut state.ui.udp_local_port_text).desired_width(120.0),
-            );
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut state.ui.udp_local_port_text)
+                        .desired_width(120.0),
+                )
+                .changed();
             ui.end_row();
 
             ui.add_sized(
                 [CONN_LABEL_WIDTH, 20.0],
                 egui::Label::new(format!("{}:", Tr::remote_host(lang))),
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut state.ui.udp_remote_host)
-                    .desired_width(CONN_INPUT_WIDTH),
-            );
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut state.ui.udp_remote_host)
+                        .desired_width(CONN_INPUT_WIDTH),
+                )
+                .changed();
             ui.end_row();
 
             ui.add_sized(
                 [CONN_LABEL_WIDTH, 20.0],
                 egui::Label::new(format!("{}:", Tr::remote_port(lang))),
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut state.ui.udp_remote_port_text).desired_width(120.0),
-            );
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut state.ui.udp_remote_port_text)
+                        .desired_width(120.0),
+                )
+                .changed();
             ui.end_row();
         });
+    if changed {
+        state.connection_settings_changed();
+    }
 }
 
 fn show_can_config(ui: &mut Ui, state: &mut AppState) {
@@ -733,11 +769,11 @@ fn show_can_config(ui: &mut Ui, state: &mut AppState) {
 
     ui.add_space(6.0);
 
-    let can_running = state.conn.can.is_running;
-    let can_btn_text = if can_running {
-        Tr::stop(lang).to_string()
+    let status = state.active_status();
+    let can_btn_text = if status.is_connected() {
+        Tr::stop(lang)
     } else {
-        Tr::start(lang).to_string()
+        Tr::start(lang)
     };
     let can_btn = ui
         .button(can_btn_text)
@@ -747,25 +783,7 @@ fn show_can_config(ui: &mut Ui, state: &mut AppState) {
             "Same as Connect/Disconnect for the active target: start or stop the CAN/CAN FD bus"
         });
     if can_btn.clicked() {
-        if can_running {
-            state.disconnect_active();
-            state.status_message = if lang == Language::Chinese {
-                "CAN 总线已停止".into()
-            } else {
-                "CAN bus stopped".into()
-            };
-        } else {
-            match state.connect_active() {
-                Ok(()) => {
-                    state.status_message = if lang == Language::Chinese {
-                        "CAN 总线已启动".into()
-                    } else {
-                        "CAN bus started".into()
-                    };
-                }
-                Err(e) => state.report_error(format!("{}: {}", Tr::error_label(lang), e)),
-            }
-        }
+        toggle_connection(state, status);
     }
 }
 
@@ -788,50 +806,7 @@ fn show_usb_config(ui: &mut Ui, state: &mut AppState) {
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(format!("{}:", Tr::port(lang)));
-        egui::ComboBox::from_id_salt("usb_cdc_port_combo")
-            .selected_text(if state.conn.serial.config.port_name.is_empty() {
-                Tr::select_port(lang)
-            } else {
-                &state.conn.serial.config.port_name
-            })
-            .width(220.0)
-            .show_ui(ui, |ui| {
-                for port in &state.conn.available_ports {
-                    ui.selectable_value(
-                        &mut state.conn.serial.config.port_name,
-                        port.clone(),
-                        port,
-                    );
-                }
-            });
-        let refresh = ui.add_enabled(
-            !state.conn.port_scan_in_progress,
-            egui::Button::new(Tr::refresh(lang)),
-        );
-        let refresh = if state.conn.port_scan_in_progress {
-            refresh.on_disabled_hover_text(if lang == Language::Chinese {
-                "端口扫描正在进行。"
-            } else {
-                "A port scan is already running."
-            })
-        } else {
-            refresh
-        };
-        if refresh.clicked() {
-            state.refresh_ports();
-        }
-        if state.conn.port_scan_in_progress {
-            ui.spinner();
-        }
-        if state.conn.serial.config.port_name.trim().is_empty()
-            && !state.conn.available_ports.is_empty()
-            && ui.button(Tr::use_first_btn(lang)).clicked()
-        {
-            state.conn.serial.config.port_name = state.conn.available_ports[0].clone();
-        }
-    });
+    show_port_picker(ui, state, "usb_cdc_port_combo");
 
     if state.conn.available_ports.is_empty() {
         ui.add_space(4.0);
@@ -915,7 +890,7 @@ fn show_modbus_rtu_config(ui: &mut Ui, state: &mut AppState) {
             && !state.conn.available_ports.is_empty()
             && ui.button(Tr::use_first_btn(lang)).clicked()
         {
-            state.conn.serial.config.port_name = state.conn.available_ports[0].clone();
+            state.set_serial_port(&state.conn.available_ports[0].clone());
         }
         if state.conn.serial.config.port_name.trim().is_empty()
             && state.conn.available_ports.is_empty()
@@ -928,4 +903,26 @@ fn show_modbus_rtu_config(ui: &mut Ui, state: &mut AppState) {
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_transport_can_be_cancelled_from_an_alias() {
+        let mut state = AppState::new();
+        for target in [ConnectionType::Usb, ConnectionType::ModbusTcp] {
+            state.set_active_connection(target);
+            state.conn.serial_connect_in_progress = target == ConnectionType::Usb;
+            state.conn.tcp_connect_in_progress = target == ConnectionType::ModbusTcp;
+
+            let (status, label, _) = connection_status(&state);
+            assert_eq!(status, ConnectionStatus::Connecting);
+            assert_eq!(label, Tr::connecting(state.lang()));
+            toggle_connection(&mut state, status);
+            assert_eq!(connection_status(&state).0, ConnectionStatus::Disconnected);
+            assert!(!state.conn.serial_connect_in_progress && !state.conn.tcp_connect_in_progress);
+        }
+    }
 }

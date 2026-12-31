@@ -36,7 +36,7 @@ type projectDef struct {
 	DirRelPath  string
 	CargoToml   string
 	CargoLock   string
-	ReleaseOnly bool
+	LibraryOnly bool
 }
 
 var allProjects = []projectDef{
@@ -45,6 +45,13 @@ var allProjects = []projectDef{
 		DirRelPath: filepath.FromSlash("robot_control_rust"),
 		CargoToml:  filepath.FromSlash("robot_control_rust/Cargo.toml"),
 		CargoLock:  filepath.FromSlash("Cargo.lock"),
+	},
+	{
+		Name:        "desktop_ui",
+		DirRelPath:  filepath.FromSlash("crates/desktop_ui"),
+		CargoToml:   filepath.FromSlash("crates/desktop_ui/Cargo.toml"),
+		CargoLock:   filepath.FromSlash("Cargo.lock"),
+		LibraryOnly: true,
 	},
 	{
 		Name:       "rust_tools_suite",
@@ -348,6 +355,9 @@ func runBuild(args []string) int {
 	projects := resolvedAllProjects(repoRoot)
 
 	for _, project := range projects {
+		if project.LibraryOnly {
+			continue
+		}
 		cargoArgs := []string{"build"}
 		if *release {
 			cargoArgs = append(cargoArgs, "--release")
@@ -916,6 +926,10 @@ func runSmartBump(args []string) int {
 			return exitPrecondition
 		}
 
+		if err := runCommand(repoRoot, "cargo", []string{"update", "--workspace", "--offline"}, nil); err != nil {
+			return exitExecution
+		}
+
 		releaseNotesRelPath := fmt.Sprintf("release_notes/RELEASE_NOTES_%s.md", tagName)
 		releaseNotesAbsPath := filepath.Join(repoRoot, filepath.FromSlash(releaseNotesRelPath))
 		if err := createReleaseNotesDraft(releaseNotesAbsPath, tagName); err != nil {
@@ -934,7 +948,7 @@ func runSmartBump(args []string) int {
 
 		releaseIndexRelPath := filepath.ToSlash("release_notes/RELEASE_INDEX.md")
 		addArgs := append([]string{"add"}, updatedManifests...)
-		addArgs = append(addArgs, releaseNotesRelPath, releaseIndexRelPath)
+		addArgs = append(addArgs, "Cargo.lock", releaseNotesRelPath, releaseIndexRelPath)
 		if err := runCommand(repoRoot, "git", addArgs, nil); err != nil {
 			return exitExecution
 		}
@@ -1401,27 +1415,29 @@ func updateManifestVersion(manifestPath string, newVersion string) error {
 		return fmt.Errorf("failed to read manifest %s: %w", manifestPath, err)
 	}
 
-	rx := regexp.MustCompile(`(?m)^version\s*=\s*"\d+\.\d+\.\d+"\s*$`)
-	loc := rx.FindIndex(content)
+	if regexp.MustCompile(`(?m)^version\.workspace\s*=\s*true\b`).Match(content) {
+		return errManifestInheritsVersion
+	}
+	rx := regexp.MustCompile(`(?m)^version[ \t]*=[ \t]*"(\d+\.\d+\.\d+)"[ \t]*\r?$`)
+	loc := rx.FindSubmatchIndex(content)
 	if loc == nil {
-		if regexp.MustCompile(`(?m)^version\.workspace\s*=\s*true`).Match(content) {
-			return errManifestInheritsVersion
-		}
 		return fmt.Errorf("manifest %s does not contain a semantic version line", manifestPath)
 	}
 
-	replacement := []byte(fmt.Sprintf("version = \"%s\"", newVersion))
-	updated := make([]byte, 0, len(content)-loc[1]+loc[0]+len(replacement))
-	updated = append(updated, content[:loc[0]]...)
-	updated = append(updated, replacement...)
-	updated = append(updated, content[loc[1]:]...)
+	updated := string(content[:loc[2]]) + newVersion + string(content[loc[3]:])
+	// Only the local desktop_ui dependency shares the workspace release version.
+	desktopUI := regexp.MustCompile(`(?m)^desktop_ui\s*=\s*\{[^}\n]*\bpath\s*=\s*"crates/desktop_ui"[^}\n]*}`)
+	version := regexp.MustCompile(`(\bversion\s*=\s*")\d+\.\d+\.\d+"`)
+	updated = desktopUI.ReplaceAllStringFunc(updated, func(dep string) string {
+		return version.ReplaceAllString(dep, `${1}`+newVersion+`"`)
+	})
 
 	info, err := os.Stat(manifestPath)
 	if err != nil {
 		return fmt.Errorf("failed to stat manifest %s: %w", manifestPath, err)
 	}
 
-	if err := os.WriteFile(manifestPath, updated, info.Mode()); err != nil {
+	if err := os.WriteFile(manifestPath, []byte(updated), info.Mode()); err != nil {
 		return fmt.Errorf("failed to update manifest %s: %w", manifestPath, err)
 	}
 
@@ -1990,7 +2006,7 @@ func runReleaseSync(args []string) int {
 	syncLocalTags := fs.Bool("sync-local-tags-to-remote", false, "Force-update mismatched local tags from origin")
 	cleanOrphanNotes := fs.Bool("clean-orphan-notes", false, "Clean orphan release notes")
 	skipRemote := fs.Bool("skip-remote", false, "Skip fetching and checking remote tags")
-	strict := fs.Bool("strict", false, "Fail when inconsistencies are found")
+	strict := fs.Bool("strict", false, "Fail on inconsistencies or unavailable remote checks")
 
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -2006,7 +2022,7 @@ func runReleaseSync(args []string) int {
 		return code
 	}
 
-	snapshot, err := collectReleaseState(repoRoot, *skipRemote)
+	snapshot, err := collectReleaseState(repoRoot, *skipRemote, *strict)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitExecution
@@ -2041,7 +2057,7 @@ func runReleaseSync(args []string) int {
 		}
 
 		if *cleanOrphanNotes {
-			refreshed, err := collectReleaseState(repoRoot, true)
+			refreshed, err := collectReleaseState(repoRoot, true, *strict)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "%v\n", err)
 				return exitExecution
@@ -2061,19 +2077,19 @@ func runReleaseSync(args []string) int {
 			}
 		}
 
-		if err := updateReleaseIndex(repoRoot, false); err != nil {
+		if err := updateReleaseIndex(repoRoot, *skipRemote); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return exitExecution
 		}
 
-		snapshot, err = collectReleaseState(repoRoot, *skipRemote)
+		snapshot, err = collectReleaseState(repoRoot, *skipRemote, *strict)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return exitExecution
 		}
 	}
 
-	issueCount := len(snapshot.LocalOnlyTags) + len(snapshot.OrphanNotes) + len(snapshot.OrphanTags)
+	issueCount := len(snapshot.LocalOnlyTags) + len(snapshot.OrphanNotes) + len(snapshot.OrphanTags) + len(snapshot.TagMismatches)
 	if *strict && issueCount > 0 {
 		return exitUsage
 	}
@@ -2273,16 +2289,15 @@ func runPackageWindowsInstaller(args []string) int {
 			return exitExecution
 		}
 	}
-	if !*skipDocs {
-		if err := packageDocsBundle(repoRoot, stageDir, false); err != nil {
-			fmt.Fprintf(os.Stderr, "%v\n", err)
-			return exitExecution
-		}
-	}
-
 	makensisPath := ""
 	if !*preferIExpress {
 		makensisPath = findMakensisExecutable()
+	}
+	if !*skipDocs {
+		if err := packageDocsBundle(repoRoot, stageDir, makensisPath == ""); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			return exitExecution
+		}
 	}
 	if makensisPath != "" {
 		templateContentBytes, err := os.ReadFile(issTemplatePath)
@@ -2332,8 +2347,8 @@ func runPackageWindowsInstaller(args []string) int {
 		return exitSuccess
 	}
 
-	fmt.Fprintln(os.Stderr, "[Package] NSIS not found. Falling back to iExpress...")
-	installerPath, err := packageWindowsInstallerIExpress(repoRoot, resolvedVersion, strings.TrimSpace(*buildTag), mainExe, suiteExe, archDoc, outputDir, stageDir)
+	fmt.Fprintln(os.Stderr, "[Package] Using IExpress...")
+	installerPath, err := packageWindowsInstallerIExpress(repoRoot, resolvedVersion, *buildTag, outputDir, stageDir, !*skipDocs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return exitExecution
@@ -2360,7 +2375,11 @@ func runPackageWindowsInstaller(args []string) int {
 
 func renderWindowsInstallerNSIS(templateContent string, version string, stageDir string, outputDir string) string {
 	expectedInstaller := filepath.Join(outputDir, fmt.Sprintf("robot_control_suite_%s_windows_x64-setup.exe", version))
-	rendered := strings.ReplaceAll(templateContent, "${VERSION}", version)
+	// Windows resource versions are numeric. Keep the full version in display strings and filenames.
+	core, _, _ := strings.Cut(version, "-")
+	core, _, _ = strings.Cut(core, "+")
+	rendered := strings.ReplaceAll(templateContent, `VIProductVersion "${VERSION}.0"`, `VIProductVersion "`+core+`.0"`)
+	rendered = strings.ReplaceAll(rendered, "${VERSION}", version)
 	rendered = strings.ReplaceAll(rendered, "$VERSION", version)
 	rendered = strings.ReplaceAll(
 		rendered,
@@ -2374,7 +2393,7 @@ func renderWindowsInstallerNSIS(templateContent string, version string, stageDir
 	)
 
 	outFileLine := fmt.Sprintf("OutFile %q", filepath.Clean(expectedInstaller))
-	outFilePattern := regexp.MustCompile(`(?m)^OutFile\s+".*"$`)
+	outFilePattern := regexp.MustCompile(`(?m)^OutFile\s+".*"\r?$`)
 	if outFilePattern.MatchString(rendered) {
 		return outFilePattern.ReplaceAllString(rendered, outFileLine)
 	}
@@ -2547,6 +2566,39 @@ func runDocsBundle(args []string) int {
 	return exitSuccess
 }
 
+func defaultReleaseAssets(repoRoot, version string) []string {
+	prefix := "robot_control_suite_" + version + "_"
+	installer := prefix + "windows_x64-setup.exe"
+	dir := filepath.Join(repoRoot, "release_artifacts")
+	merged := filepath.Join(repoRoot, "release_files")
+	installerPath := firstExistingPath([]string{
+		filepath.Join(dir, installer),
+		filepath.Join(dir, "windows-x64", "installer", installer),
+		filepath.Join(merged, installer),
+	})
+	// Keep a merged Actions download separate from local build outputs.
+	if filepath.Dir(installerPath) == merged {
+		dir = merged
+	}
+	resolve := func(name, fallbackDir string) string {
+		path := filepath.Join(dir, name)
+		if dir == merged {
+			return path
+		}
+		return firstExistingPath([]string{path, filepath.Join(repoRoot, fallbackDir, name)})
+	}
+	assets := []string{installerPath, resolve(prefix+"amd64.deb", "dist")}
+	for _, path := range []string{
+		filepath.Join(dir, prefix+"windows_x64_portable.zip"),
+		resolve(prefix+"macos_universal.tar.gz", "staging"),
+	} {
+		if fileExists(path) {
+			assets = append(assets, path)
+		}
+	}
+	return append(assets, resolve("checksums-sha256.txt", "artifacts"))
+}
+
 func runReleasePublish(args []string) int {
 	fs := flag.NewFlagSet("release-publish", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -2607,23 +2659,9 @@ func runReleasePublish(args []string) int {
 		return exitExecution
 	}
 
-	resolvedVersion := strings.TrimPrefix(trimmedTag, "v")
 	effectiveAssets := make([]string, 0)
 	if len(assets) == 0 {
-		effectiveAssets = []string{
-			firstExistingPath([]string{
-				filepath.Join(repoRoot, filepath.FromSlash(fmt.Sprintf("release_artifacts/robot_control_suite_%s_windows_x64-setup.exe", resolvedVersion))),
-				filepath.Join(repoRoot, filepath.FromSlash(fmt.Sprintf("release_artifacts/windows-x64/installer/robot_control_suite_%s_windows_x64-setup.exe", resolvedVersion))),
-			}),
-			firstExistingPath([]string{
-				filepath.Join(repoRoot, filepath.FromSlash(fmt.Sprintf("release_artifacts/robot_control_suite_%s_amd64.deb", resolvedVersion))),
-				filepath.Join(repoRoot, filepath.FromSlash(fmt.Sprintf("dist/robot_control_suite_%s_amd64.deb", resolvedVersion))),
-			}),
-			firstExistingPath([]string{
-				filepath.Join(repoRoot, filepath.FromSlash("release_artifacts/checksums-sha256.txt")),
-				filepath.Join(repoRoot, filepath.FromSlash("artifacts/checksums-sha256.txt")),
-			}),
-		}
+		effectiveAssets = defaultReleaseAssets(repoRoot, strings.TrimPrefix(trimmedTag, "v"))
 	} else {
 		for _, asset := range assets {
 			trimmed := strings.TrimSpace(asset)
@@ -3239,62 +3277,25 @@ func findMakensisExecutable() string {
 	return ""
 }
 
-func packageWindowsInstallerIExpress(repoRoot string, version string, buildTag string, mainExe string, suiteExe string, archDoc string, outputDir string, stageDir string) (string, error) {
+func packageWindowsInstallerIExpress(repoRoot, version, buildTag, outputDir, stageDir string, includeDocs bool) (string, error) {
 	iexpressExe := filepath.Join(os.Getenv("WINDIR"), filepath.FromSlash("System32/iexpress.exe"))
 	if !fileExists(iexpressExe) {
 		return "", fmt.Errorf("IExpress not found: %s", iexpressExe)
 	}
 
 	tempDir := filepath.Join(repoRoot, filepath.FromSlash("release_artifacts/windows-x64/iexpress-tmp"))
-	if err := removeIfExists(stageDir); err != nil {
-		return "", err
-	}
 	if err := removeIfExists(tempDir); err != nil {
 		return "", err
-	}
-
-	if err := os.MkdirAll(stageDir, 0o755); err != nil {
-		return "", fmt.Errorf("failed to create stage dir: %w", err)
-	}
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		return "", fmt.Errorf("failed to create output dir: %w", err)
 	}
 	if err := os.MkdirAll(tempDir, 0o755); err != nil {
 		return "", fmt.Errorf("failed to create temp dir: %w", err)
 	}
-
-	if err := copyFile(mainExe, filepath.Join(stageDir, "robot_control_rust.exe")); err != nil {
-		return "", err
-	}
-	if err := copyFile(suiteExe, filepath.Join(stageDir, "rust_tools_suite.exe")); err != nil {
-		return "", err
-	}
 	archDocTarget := filepath.Join(stageDir, "ARCHITECTURE_AND_USAGE.md")
-	if fileExists(archDoc) {
-		if err := copyFile(archDoc, archDocTarget); err != nil {
-			return "", err
-		}
-	} else {
+	if !fileExists(archDocTarget) {
 		fallbackDoc := "Architecture documentation is not packaged in this build. See repository README.md.\n"
 		if err := writeTextFile(archDocTarget, fallbackDoc, 0o644); err != nil {
 			return "", err
 		}
-	}
-
-	if err := packageDocsBundle(repoRoot, stageDir, true); err != nil {
-		return "", err
-	}
-
-	installCmd := filepath.Join(stageDir, "install.cmd")
-	installCmdContent := "@echo off\r\nsetlocal\r\npowershell -NoProfile -ExecutionPolicy Bypass -STA -File \"%~dp0install.ps1\"\r\nif errorlevel 1 exit /b 1\r\nexit /b 0\r\n"
-	if err := writeTextFile(installCmd, installCmdContent, 0o644); err != nil {
-		return "", err
-	}
-
-	installPs1 := filepath.Join(stageDir, "install.ps1")
-	installPs1Content := "param(\n    [string]$InstallDir\n)\n\n$ErrorActionPreference = 'Stop'\n\nif ([string]::IsNullOrWhiteSpace($InstallDir)) {\n    $InstallDir = Join-Path $env:LOCALAPPDATA 'Robot Control Suite'\n}\n\nNew-Item -ItemType Directory -Force -Path $InstallDir | Out-Null\nCopy-Item -Force (Join-Path $PSScriptRoot 'robot_control_rust.exe') (Join-Path $InstallDir 'robot_control_rust.exe')\nCopy-Item -Force (Join-Path $PSScriptRoot 'rust_tools_suite.exe') (Join-Path $InstallDir 'rust_tools_suite.exe')\nCopy-Item -Force (Join-Path $PSScriptRoot 'help_index.html') (Join-Path $InstallDir 'help_index.html')\nCopy-Item -Force (Join-Path $PSScriptRoot 'ARCHITECTURE_AND_USAGE.md') (Join-Path $InstallDir 'ARCHITECTURE_AND_USAGE.md')\nCopy-Item -Force (Join-Path $PSScriptRoot 'docs_bundle.zip') (Join-Path $InstallDir 'docs_bundle.zip')\nExpand-Archive -LiteralPath (Join-Path $InstallDir 'docs_bundle.zip') -DestinationPath (Join-Path $InstallDir 'docs') -Force\nRemove-Item (Join-Path $InstallDir 'docs_bundle.zip') -Force -ErrorAction SilentlyContinue\nStart-Process (Join-Path $InstallDir 'robot_control_rust.exe')\n"
-	if err := writeTextFile(installPs1, installPs1Content, 0o644); err != nil {
-		return "", err
 	}
 
 	outputName := fmt.Sprintf("robot_control_suite_%s_windows_x64-setup.exe", version)
@@ -3303,51 +3304,7 @@ func packageWindowsInstallerIExpress(repoRoot string, version string, buildTag s
 	}
 	outputExe := filepath.Join(outputDir, outputName)
 	sedPath := filepath.Join(tempDir, "robot_control_suite.sed")
-	sedContent := `[Version]
-Class=IEXPRESS
-SEDVersion=3
-[Options]
-PackagePurpose=InstallApp
-ShowInstallProgramWindow=0
-HideExtractAnimation=1
-UseLongFileName=1
-InsideCompressed=0
-CAB_FixedSize=0
-CAB_ResvCodeSigning=0
-RebootMode=N
-InstallPrompt=
-DisplayLicense=
-FinishMessage=
-TargetName=__TARGET__
-FriendlyName=Robot Control Suite __VERSION__
-AppLaunched=install.cmd
-PostInstallCmd=<None>
-AdminQuietInstCmd=install.cmd
-UserQuietInstCmd=install.cmd
-SourceFiles=SourceFiles
-[Strings]
-FILE0=install.cmd
-FILE1=robot_control_rust.exe
-FILE2=rust_tools_suite.exe
-FILE3=help_index.html
-FILE4=docs_bundle.zip
-FILE5=ARCHITECTURE_AND_USAGE.md
-FILE6=install.ps1
-[SourceFiles]
-SourceFiles0=__STAGE__
-[SourceFiles0]
-%FILE0%=
-%FILE1%=
-%FILE2%=
-%FILE3%=
-%FILE4%=
-%FILE5%=
-%FILE6%=
-`
-	sedContent = strings.ReplaceAll(sedContent, "__TARGET__", outputExe)
-	sedContent = strings.ReplaceAll(sedContent, "__VERSION__", version)
-	sedContent = strings.ReplaceAll(sedContent, "__STAGE__", stageDir)
-	if err := writeTextFile(sedPath, sedContent, 0o644); err != nil {
+	if err := writeIExpressFiles(stageDir, sedPath, outputExe, version, includeDocs); err != nil {
 		return "", err
 	}
 
@@ -3367,6 +3324,75 @@ SourceFiles0=__STAGE__
 	_ = os.RemoveAll(stageDir)
 
 	return outputExe, nil
+}
+
+func writeIExpressFiles(stageDir, sedPath, outputExe, version string, includeDocs bool) error {
+	installCmd := filepath.Join(stageDir, "install.cmd")
+	installCmdContent := "@echo off\r\nsetlocal\r\npowershell -NoProfile -ExecutionPolicy Bypass -STA -File \"%~dp0install.ps1\"\r\nif errorlevel 1 exit /b 1\r\nexit /b 0\r\n"
+	if err := writeTextFile(installCmd, installCmdContent, 0o644); err != nil {
+		return err
+	}
+
+	files := []string{"install.cmd", "robot_control_rust.exe", "rust_tools_suite.exe", "ARCHITECTURE_AND_USAGE.md", "install.ps1"}
+	installPs1Content := `param(
+    [string]$InstallDir
+)
+
+$ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+    $InstallDir = Join-Path $env:LOCALAPPDATA 'Robot Control Suite'
+}
+
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+Copy-Item -Force (Join-Path $PSScriptRoot 'robot_control_rust.exe') (Join-Path $InstallDir 'robot_control_rust.exe')
+Copy-Item -Force (Join-Path $PSScriptRoot 'rust_tools_suite.exe') (Join-Path $InstallDir 'rust_tools_suite.exe')
+Copy-Item -Force (Join-Path $PSScriptRoot 'ARCHITECTURE_AND_USAGE.md') (Join-Path $InstallDir 'ARCHITECTURE_AND_USAGE.md')
+`
+	if includeDocs {
+		files = append(files, "help_index.html", "docs_bundle.zip")
+		installPs1Content += `Copy-Item -Force (Join-Path $PSScriptRoot 'help_index.html') (Join-Path $InstallDir 'help_index.html')
+Expand-Archive -LiteralPath (Join-Path $PSScriptRoot 'docs_bundle.zip') -DestinationPath (Join-Path $InstallDir 'docs') -Force
+`
+	}
+	installPs1Content += "Start-Process (Join-Path $InstallDir 'robot_control_rust.exe')\n"
+	if err := writeTextFile(filepath.Join(stageDir, "install.ps1"), installPs1Content, 0o644); err != nil {
+		return err
+	}
+
+	var sed strings.Builder
+	fmt.Fprintf(&sed, `[Version]
+Class=IEXPRESS
+SEDVersion=3
+[Options]
+PackagePurpose=InstallApp
+ShowInstallProgramWindow=0
+HideExtractAnimation=1
+UseLongFileName=1
+InsideCompressed=0
+CAB_FixedSize=0
+CAB_ResvCodeSigning=0
+RebootMode=N
+InstallPrompt=
+DisplayLicense=
+FinishMessage=
+TargetName=%s
+FriendlyName=Robot Control Suite %s
+AppLaunched=install.cmd
+PostInstallCmd=<None>
+AdminQuietInstCmd=install.cmd
+UserQuietInstCmd=install.cmd
+SourceFiles=SourceFiles
+[Strings]
+`, outputExe, version)
+	for i, name := range files {
+		fmt.Fprintf(&sed, "FILE%d=%s\n", i, name)
+	}
+	fmt.Fprintf(&sed, "[SourceFiles]\nSourceFiles0=%s\n[SourceFiles0]\n", stageDir)
+	for i := range files {
+		fmt.Fprintf(&sed, "%%FILE%d%%=\n", i)
+	}
+	return writeTextFile(sedPath, sed.String(), 0o644)
 }
 
 func newestFileByGlob(pattern string) (string, error) {
@@ -3419,13 +3445,10 @@ func writeReleaseChecksums(outputDir string) (string, error) {
 		if entry.IsDir() {
 			continue
 		}
-		name := entry.Name()
-		if strings.EqualFold(name, "checksums-sha256.txt") {
-			continue
-		}
-		switch strings.ToLower(filepath.Ext(name)) {
-		case ".deb", ".exe", ".zip":
-			artifactPaths = append(artifactPaths, filepath.Join(outputDir, name))
+		name := strings.ToLower(entry.Name())
+		if strings.HasSuffix(name, ".deb") || strings.HasSuffix(name, ".exe") ||
+			strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, ".tar.gz") {
+			artifactPaths = append(artifactPaths, filepath.Join(outputDir, entry.Name()))
 		}
 	}
 	sort.Strings(artifactPaths)
@@ -3616,7 +3639,7 @@ func zipDirContents(srcDir string, destZip string) error {
 	return nil
 }
 
-func collectReleaseState(repoRoot string, skipRemote bool) (releaseStateSnapshot, error) {
+func collectReleaseState(repoRoot string, skipRemote, strict bool) (releaseStateSnapshot, error) {
 	snapshot := releaseStateSnapshot{}
 	releaseNotesDir := filepath.Join(repoRoot, "release_notes")
 	if !fileExists(releaseNotesDir) {
@@ -3628,12 +3651,17 @@ func collectReleaseState(repoRoot string, skipRemote bool) (releaseStateSnapshot
 		return snapshot, err
 	}
 
-	remoteTags := []string{}
-	remoteTagRefs := map[string]string{}
+	var remoteTagRefs map[string]string
 	if !skipRemote {
-		remoteTagRefs = getRemoteSemverTagRefsForSync(repoRoot)
-		remoteTags = uniqueSortedStrings(mapKeys(remoteTagRefs))
+		remoteTagRefs, err = getRemoteSemverTagRefsForSync(repoRoot)
+		if err != nil {
+			if strict {
+				return snapshot, err
+			}
+			fmt.Fprintf(os.Stderr, "Warning: %v, skip remote sync check.\n", err)
+		}
 	}
+	remoteTags := uniqueSortedStrings(mapKeys(remoteTagRefs))
 
 	noteMap, err := getReleaseNoteMap(releaseNotesDir)
 	if err != nil {
@@ -3644,7 +3672,7 @@ func collectReleaseState(repoRoot string, skipRemote bool) (releaseStateSnapshot
 	currentReleaseTag := currentWorkspaceReleaseTag(repoRoot)
 
 	localOnlyTags := []string{}
-	if len(remoteTags) > 0 {
+	if remoteTagRefs != nil {
 		for _, tag := range localTags {
 			if !containsString(remoteTags, tag) {
 				localOnlyTags = append(localOnlyTags, tag)
@@ -3777,7 +3805,7 @@ func getLocalSemverTags(repoRoot string) ([]string, error) {
 func getLocalSemverTagRefs(repoRoot string, tags []string) map[string]string {
 	refs := make(map[string]string, len(tags))
 	for _, tag := range tags {
-		output, err := runCommandCapture(repoRoot, "git", []string{"rev-parse", tag + "^{}"})
+		output, err := runCommandCapture(repoRoot, "git", []string{"rev-parse", "--verify", "refs/tags/" + tag + "^{}"})
 		if err != nil {
 			continue
 		}
@@ -3787,18 +3815,13 @@ func getLocalSemverTagRefs(repoRoot string, tags []string) map[string]string {
 	return refs
 }
 
-func getRemoteSemverTagRefsForSync(repoRoot string) map[string]string {
+func getRemoteSemverTagRefsForSync(repoRoot string) (map[string]string, error) {
 	output, err := runCommandCapture(repoRoot, "git", []string{"ls-remote", "--tags", "origin", "v*"})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Warning: failed to list remote tags, skip remote sync check.")
-		return map[string]string{}
+		return nil, errors.New("failed to list remote tags from origin")
 	}
 
-	return parseRemoteSemverTagRefs(output)
-}
-
-func getRemoteSemverTagsForSync(repoRoot string) []string {
-	return uniqueSortedStrings(mapKeys(getRemoteSemverTagRefsForSync(repoRoot)))
+	return parseRemoteSemverTagRefs(output), nil
 }
 
 func currentWorkspaceReleaseTag(repoRoot string) string {

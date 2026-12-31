@@ -19,7 +19,7 @@ RequestExecutionLevel admin
 BrandingText "Robot Control Suite v${VERSION}"
 
 ; ── Version info embedded in EXE ──────────────────────────
-VIProductVersion "${VERSION}.0.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "Robot Control Suite"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"

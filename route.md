@@ -10,7 +10,8 @@
 
 - **`robot_control_rust/`**：核心控制引擎与高性能工业级 GUI。
   - 逻辑：`src/models/` (无 UI 逻辑), `src/services/` (通讯层)。
-  - 视图：`src/views/` (基于 egui 的页面)。
+  - `src/views/` 存放专业界面的 egui 视图。
+- **`crates/desktop_ui/`** 提供两款应用共享的 GPUI 窗口与组件。
 - **`rust_tools_suite/`**：聚合式 GUI 工具套件，提供统一入口（含 CSV/JWT/Regex 等高频工具）。
 - **`docs/`**：基于 `mdBook` 的全局手册，记录用户指南与排障手册。
 - **`scripts/`**：全工作区共享的自动化脚本系统。
@@ -23,7 +24,7 @@
 
 ### 2.1 调研与策略 (Research & Strategy)
 - 检查 `robot_control_rust/ARCHITECTURE_AND_USAGE.md`，确保新功能符合现有架构模式。
-- **性能约束**：优先考虑异步 (`tokio`) 与零拷贝解析 (`nom`)。UI 必须使用硬件加速的 `egui`。
+- **性能约束**　优先考虑异步 (`tokio`) 与零拷贝解析 (`nom`)。桌面界面使用硬件加速渲染。
 
 ### 2.2 实现与测试 (Implementation & Testing)
 - **代码规范**：必须通过 `cargo fmt` 和 `cargo clippy`（严格模式）。
@@ -60,7 +61,7 @@ cd .\scripts\go\rusktask; go run . review --before-push
 
 ## 4. 框架与标准指定
 
-- **UI 框架**：统一使用 `egui` / `eframe` (即时模式 GUI)，禁止引入 Webview 或重型容器。
+- **UI 框架**　Windows 默认启用 `gpui` 工作台。专业界面使用 `egui` / `eframe`，支持 `--classic` 直接启动，并作为其他平台和关闭 `gpui` 时的桌面入口。禁止引入 WebView 或重型容器。
 - **通讯标准**：基于串口、TCP、UDP、CAN 的通讯必须抽象为 `DataChannel` 模型。
 - **提交规范**：遵循 `Conventional Commits` (feat, fix, docs, refactor, perf, test)。
 

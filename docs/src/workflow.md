@@ -131,8 +131,8 @@ go run . review --project robot_control_rust
 # 生成版本提交和 tag
 .\scripts\task.ps1 smart-bump -BumpPart patch
 
-# 推送分支和 tag（按需跳过本地 pre-push）
-.\scripts\task.ps1 smart-bump -BumpPart patch -BumpPush -BumpNoVerify
+# 如需在升版时同时推送分支和 tag，用以下命令替代上方命令
+.\scripts\task.ps1 smart-bump -BumpPart patch -BumpPush
 
 # 失败回滚
 .\scripts\task.ps1 smart-rollback -RollbackTag vX.Y.Z -RollbackDeleteRemoteTag -RollbackDeleteLocalTag -RollbackRevertLastCommit -RollbackPushRevert -RollbackNoVerify
@@ -151,7 +151,7 @@ go run . review --project robot_control_rust
 |--------|----------|----------|
 | **CI** | PR / push 到 main/develop | Workspace 校验、格式检查、Clippy、测试、文档阻断 |
 | **Security Audit** | 每周一 / 依赖变更 / 手动触发 | cargo-audit 与 cargo-deny 门禁 |
-| **Release** | push tag v* | Tag 校验、质量门禁、Windows 资产发布（exe/setup/checksums） |
+| **Release** | 推送版本标签或手动触发 | 版本和提交校验、质量门禁、三平台构建、校验和验证、预演或发布 |
 
 ### CI 工作流详情
 
@@ -177,12 +177,16 @@ on:
 on:
   push:
     tags:
-      - 'v*'
+      - 'v*.*.*'
+  workflow_dispatch:
 ```
+
+在 `develop` 上手动运行时设置 `tag_name` 和 `rehearsal=true`，即可在打标签前验证候选提交。详见[发布操作手册](operations-release.md)。
 
 **构建目标**:
 - Windows x64 (`robot_control_suite_*_windows_x64-setup.exe`、`robot_control_suite_*_windows_x64_portable.zip`)
 - Linux x64 (`robot_control_suite_*_amd64.deb`)
+- macOS Intel 和 Apple silicon (`robot_control_suite_*_macos_universal.tar.gz`)
 - 完整性校验 (`checksums-sha256.txt`)
 
 ## 故障排除

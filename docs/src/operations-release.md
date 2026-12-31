@@ -21,33 +21,27 @@
 .\scripts\task.ps1 release-sync
 ```
 
-## 标准发布流程
+## 提交与预演
 
-1. 生成版本提交与 Tag：
-
-```powershell
-.\scripts\task.ps1 smart-bump -BumpPart patch
-```
-
-2. 推送分支与 Tag（可按需要跳过本地 hook）：
+1. 更新根目录 `Cargo.toml` 的工作区版本、`Cargo.lock` 和对应的发布说明。运行预检和本地发布包启动检查，按结果勾选 `Verification` 中的项目。以下命令使用 `v0.3.1` 作为示例。
 
 ```powershell
-.\scripts\task.ps1 smart-bump -BumpPart patch -BumpPush -BumpNoVerify
+.\scripts\task.ps1 preflight
+.\scripts\task.ps1 release-notes-validate -ReleaseNotesFile .\release_notes\RELEASE_NOTES_v0.3.1.md -ReleaseNotesMode release
 ```
 
-3. 发布前对说明文件执行严格校验：
+2. 在 `develop` 提交已验证的改动，推送分支并手动启动预演。该操作以触发时的提交为准，允许版本标签尚未创建。
 
 ```powershell
-.\scripts\task.ps1 release-notes-validate -ReleaseNotesFile .\release_notes\RELEASE_NOTES_vX.Y.Z.md -ReleaseNotesMode release
+git push --no-follow-tags origin develop
+gh workflow run release.yml --ref develop -f tag_name=v0.3.1 -f rehearsal=true
 ```
 
-4. 等待 Release 工作流完成，确认资产：
-- robot_control_suite_*_windows_x64-setup.exe
-- robot_control_suite_*_windows_x64_portable.zip
-- robot_control_suite_*_amd64.deb
-- checksums-sha256.txt
+3. 在 Actions 核对候选提交 SHA。确认 `Verify release notes and artifacts` 成功，`Publish Release` 和 `Publish Draft On Failure` 均为跳过。下载四个包和校验清单后，在同一目录运行 `sha256sum --check checksums-sha256.txt`。
 
-5. 确认远端 Release 正文与本地 `release_notes/RELEASE_NOTES_vX.Y.Z.md` 一致（正文以该文件为准）。
+## 正式发布
+
+给已验收的提交创建版本标签并单独推送该标签，触发 Release 工作流。手动重跑正式发布时请指定已有标签，`rehearsal` 的默认值为 `false`。发布后对照 `release_notes/RELEASE_NOTES_vX.Y.Z.md` 核验远端正文。
 
 ## 目录约定
 
@@ -80,43 +74,26 @@
 
 ## 手动发布（可选）
 
-默认会从统一目录读取发布说明和资产：
+手动发布前，确保 `GITHUB_TOKEN` 可用于目标仓库，将四个包与经过核验的完整校验清单放在根目录下的 `release_artifacts/`。默认上传工具兼容历史版本，发现同版本的便携 ZIP 和 macOS 包时才会附加它们。发布 `0.3.1` 时，请先核对四个包的文件名和校验值。
 
 ```powershell
 .\scripts\task.ps1 release-publish -ReleaseTag vX.Y.Z
 ```
 
-如需覆盖路径：
-
-```powershell
-.\scripts\task.ps1 release-publish \
-	-ReleaseTag vX.Y.Z \
-	-ReleaseBodyFile release_notes/RELEASE_NOTES_vX.Y.Z.md \
-	-ReleaseAsset release_artifacts/robot_control_suite_X.Y.Z_windows_x64-setup.exe \
-	-ReleaseAsset release_artifacts/robot_control_suite_X.Y.Z_windows_x64_portable.zip \
-	-ReleaseAsset release_artifacts/robot_control_suite_X.Y.Z_amd64.deb \
-	-ReleaseAsset release_artifacts/checksums-sha256.txt
-```
+如需覆盖路径，可用 `-ReleaseBodyFile` 指定正文，并用 `-ReleaseAsset` 传入包含四个包与校验清单的路径数组。
 
 ## 质量门禁说明
 
 Release 工作流会在发布前执行：
 
-1. Tag 规则校验。
+1. 校验标签格式、工作区版本和提交在 `origin/develop` 上的可达性。
 2. fmt、clippy、test、doc 全量检查。
-3. Windows 构建 + smoke test（参数启动、超时、退出码）。
-4. 资产存在性校验。
-5. Release 正文文件存在性与非空校验。
-6. Release 正文结构与完成度校验（无占位文本、Verification 勾选完成）。
+3. 构建 Windows、Linux 和 macOS 包，运行 Windows 打包辅助程序测试，并通过 `lipo` 确认两个 macOS 程序均包含 arm64 和 x86_64。
+4. 校验发布说明的标题、正文及必备检查项，严格模式要求勾选 preflight，其他检查按实际完成情况记录。
+5. 确认四个发布包均非空，生成并验证统一的 SHA-256 清单。
 
 ## 发布后验收
 
-1. 校验 Release 页面包含必需资产（Windows 安装包、Windows 便携 ZIP、Linux deb、checksums）。
-2. 下载 checksums-sha256.txt 并对 .exe/.zip/.deb 做 SHA256 校验。
+1. 校验 Release 页面包含 Windows 安装包、Windows 便携 ZIP、Linux DEB、macOS 通用压缩包和 `checksums-sha256.txt`。
+2. 核对清单中 `.exe`、`.zip`、`.deb` 和 `.tar.gz` 四个文件的 SHA-256。
 3. 记录发布链接和版本号到变更日志。
-
-## 发布前通用验证检查点
-
-1. 发布 Tag 需通过分支祖先校验（可追溯到 `origin/develop`）。
-2. `release_notes/RELEASE_NOTES_vX.Y.Z.md` 必须存在且通过结构校验。
-3. 校验 `checksums-sha256.txt` 包含 .exe、.zip 与 .deb 三类资产散列值。

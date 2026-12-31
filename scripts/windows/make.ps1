@@ -147,7 +147,7 @@ $CoreProjects = @(
     (Resolve-ProjectPath -Candidates @("rust_tools_suite"))
 )
 
-$AllProjects = @($CoreProjects)
+$AllProjects = @($CoreProjects) + (Resolve-ProjectPath -Candidates @("crates/desktop_ui"))
 
 $AuditLockFiles = @()
 $RootLockFile = Join-Path $RepoRoot "Cargo.lock"

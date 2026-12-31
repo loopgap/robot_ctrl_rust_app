@@ -12,8 +12,8 @@ use crate::workflow::{LoopState, LoopStep};
 /// 支持 Unix 时间戳、ISO 8601、RFC 2822 等格式。
 #[derive(Default)]
 pub struct TimeConverterTool {
-    timestamp_input: String,
-    datetime_input: String,
+    pub(crate) timestamp_input: String,
+    pub(crate) datetime_input: String,
     output: String,
     detail: String,
     executed: bool,
@@ -223,7 +223,7 @@ impl TimeConverterTool {
         ]
     }
 
-    fn timestamp_to_datetime(&mut self, lang: Language) {
+    pub(crate) fn timestamp_to_datetime(&mut self, lang: Language) {
         self.executed = true;
         self.exported = false;
 
@@ -267,7 +267,7 @@ impl TimeConverterTool {
         }
     }
 
-    fn datetime_to_timestamp(&mut self, lang: Language) {
+    pub(crate) fn datetime_to_timestamp(&mut self, lang: Language) {
         self.executed = true;
         self.exported = false;
 

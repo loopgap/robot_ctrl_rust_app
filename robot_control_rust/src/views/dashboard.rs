@@ -2,6 +2,7 @@ use crate::app::{ActiveTab, AppState};
 use crate::i18n::{Language, Tr};
 use crate::models::ConnectionStatus;
 use crate::services::ConnectionProvider;
+use crate::views::connections::{connection_button, connection_status, connection_status_label};
 use crate::views::ui_kit::{page_header, section_title, settings_card};
 use egui::{self, Color32, RichText, Ui, Vec2};
 
@@ -12,7 +13,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     page_header(ui, Tr::tab_dashboard(lang), "dashboard");
 
     settings_card(ui, |ui| {
-        let active_status = state.active_status();
+        let (active_status, status_text, active_color) = connection_status(state);
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(Tr::connection_status(lang))
@@ -40,7 +41,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             connection_card(
                 ui,
                 "Serial",
-                &state.conn.serial.status.to_string(),
+                connection_status_label(state.conn.serial.status, lang),
                 connection_status_color(state.conn.serial.status),
                 if lang == Language::Chinese {
                     "串口连接状态"
@@ -52,7 +53,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             connection_card(
                 ui,
                 "TCP",
-                &state.conn.tcp.status.to_string(),
+                connection_status_label(state.conn.tcp.status, lang),
                 connection_status_color(state.conn.tcp.status),
                 if lang == Language::Chinese {
                     "TCP/IP 网络连接状态"
@@ -64,7 +65,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             connection_card(
                 ui,
                 "UDP",
-                &state.conn.udp.status.to_string(),
+                connection_status_label(state.conn.udp.status, lang),
                 connection_status_color(state.conn.udp.status),
                 if lang == Language::Chinese {
                     "UDP 数据报连接状态"
@@ -141,22 +142,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     .color(theme.text_label),
                 );
                 ui.label(RichText::new(format!("{}", state.conn.active_conn)).strong());
-                ui.label(
-                    RichText::new(format!("{}", active_status))
-                        .size(12.0)
-                        .color(connection_status_color(active_status)),
-                );
+                ui.label(RichText::new(status_text).size(12.0).color(active_color));
                 if active_status == ConnectionStatus::Connecting {
                     ui.spinner();
-                    ui.label(
-                        RichText::new(if lang == Language::Chinese {
-                            "连接进行中..."
-                        } else {
-                            "Connect in progress..."
-                        })
-                        .size(12.0)
-                        .color(theme.status_warn),
-                    );
+                    connection_button(ui, state, active_status, 14.0);
                 } else {
                     let recover = ui
                         .small_button(if lang == Language::Chinese {
@@ -400,22 +389,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         section_title(ui, Tr::quick_actions(lang));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            let active_status = state.active_status();
-            let connecting = active_status == ConnectionStatus::Connecting;
-
-            if state.is_any_connected() {
-                let btn = ui
-                    .button(RichText::new(Tr::disconnect(lang)).size(14.0))
-                    .on_hover_text(if lang == Language::Chinese {
-                        "断开当前活动通道的连接"
-                    } else {
-                        "Disconnect the currently active channel"
-                    });
-                if btn.clicked() {
-                    state.disconnect_active();
-                    state.status_message = Tr::disconnected(lang).into();
-                }
-
+            let (active_status, status_text, active_color) = connection_status(state);
+            connection_button(ui, state, active_status, 14.0);
+            if active_status.is_connected() {
                 let terminal = ui
                     .button(if lang == Language::Chinese {
                         "打开终端"
@@ -430,52 +406,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 if terminal.clicked() {
                     state.active_tab = ActiveTab::SerialDebug;
                 }
-            } else if connecting {
-                let _ = ui
-                    .add_enabled(
-                        false,
-                        egui::Button::new(RichText::new(Tr::connect(lang)).size(14.0)),
-                    )
-                    .on_disabled_hover_text(if lang == Language::Chinese {
-                        "连接尝试正在进行，请稍候。"
-                    } else {
-                        "A connect attempt is already in progress."
-                    });
+            } else if active_status == ConnectionStatus::Connecting {
                 ui.spinner();
-                ui.label(
-                    RichText::new(if lang == Language::Chinese {
-                        "连接中..."
-                    } else {
-                        "Connecting..."
-                    })
-                    .size(12.0)
-                    .color(theme.status_warn),
-                );
-            } else {
-                let btn = ui
-                    .button(RichText::new(Tr::connect(lang)).size(14.0))
-                    .on_hover_text(if lang == Language::Chinese {
-                        "连接当前活动通道"
-                    } else {
-                        "Connect to the currently active channel"
-                    });
-                if btn.clicked() {
-                    match state.connect_active() {
-                        Ok(()) => {
-                            state.status_message = if state.active_status().is_connected() {
-                                Tr::connected(lang).into()
-                            } else {
-                                if lang == Language::Chinese {
-                                    "连接中..."
-                                } else {
-                                    "Connecting..."
-                                }
-                                .into()
-                            }
-                        }
-                        Err(e) => state.report_error(format!("{}: {}", Tr::error_label(lang), e)),
-                    }
-                }
+                ui.label(RichText::new(status_text).size(12.0).color(active_color));
             }
 
             let (run_label, run_color) = if state.control.is_running {

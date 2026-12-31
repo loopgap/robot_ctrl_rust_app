@@ -38,11 +38,13 @@ Zed 配置示例见 `integrations/zed/robot-control-mcp/README.md`：
 |------|------|
 | `get_pid_params` | 返回内存中的 `kp/ki/kd/setpoint` |
 | `set_pid_params` | 更新内存 PID，不驱动硬件 |
-| `get_server_status` | 版本、运行模式、请求计数、安全边界（`hardware_write_enabled=false`） |
+| `get_server_status` | 返回版本、运行模式、工具调用次数、缓存记录数和安全边界（`hardware_write_enabled=false`） |
 | `get_robot_state` | 返回内存中的当前 `RobotState` |
-| `get_state_history` | 返回内存状态历史 |
-| `get_parsed_packets` | 返回内存中的已解析数据包 |
+| `get_state_history` | 返回最近的状态记录，最多 500 条 |
+| `get_parsed_packets` | 返回最近解析的数据包，最多 200 个 |
 | `suggest_params` | 返回内存中的 AI 建议 PID |
+
+`get_server_status` 的 `request_count` 统计当前进程处理的工具调用，包含本次状态查询。`state_history_len` 和 `parsed_packets_len` 分别表示内存中的状态记录总数和已解析数据包总数，可超过单次查询的返回上限。
 
 ## 验证
 
@@ -57,4 +59,4 @@ $input = @(
 $input | & $exe --stdio
 ```
 
-预期：stdout 只包含 JSON-RPC 响应；`runtime_mode` 为 `stdio`；`hardware_write_enabled` 为 `false`。
+stdout 应只包含 JSON-RPC 响应。新进程在上述示例中只调用了一次工具，因此 `request_count` 为 `1`，`runtime_mode` 为 `stdio`，`hardware_write_enabled` 为 `false`。

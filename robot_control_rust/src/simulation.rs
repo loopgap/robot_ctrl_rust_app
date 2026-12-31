@@ -1200,6 +1200,7 @@ where
     let dt = config.dt_ns as f64 * 1.0e-9;
     let speed_ratio = (config.speed_loop_ns / config.dt_ns).max(1);
     let sample_stride = (total_steps / 800).max(1);
+    let progress_stride = (total_steps / 1_000).max(100);
 
     let battery = RintBattery {
         voltage_nominal: config.foc.v_bus,
@@ -1291,9 +1292,6 @@ where
                 temperature_c: temp,
             });
         }
-        if step % 100 == 0 {
-            on_progress(step as f32 / total_steps.max(1) as f32);
-        }
         if step % 1000 == 0 {
             let electrical = bus_voltage * (ia_m.abs() + ib_m.abs() + ic_m.abs()) / 3.0 * dt;
             let mechanical = motor.torque.abs() * motor.omega_m.abs() * dt;
@@ -1310,9 +1308,12 @@ where
             }
         }
         steps_executed = step + 1;
+        if steps_executed.is_multiple_of(progress_stride) && steps_executed < total_steps {
+            on_progress(step_progress(steps_executed, total_steps));
+        }
     }
 
-    on_progress(1.0);
+    on_progress(step_progress(steps_executed, total_steps));
     let final_speed = motor.omega_m;
     let speed_error_pct =
         ((final_speed - config.speed_ref).abs() / config.speed_ref.abs().max(1.0)) * 100.0;
@@ -1335,10 +1336,27 @@ where
     })
 }
 
+fn step_progress(completed: u64, total: u64) -> f32 {
+    if completed == total {
+        return 1.0;
+    }
+    // The last few steps of a long run can round up to 100% in f32.
+    (completed as f32 / total as f32).min(1.0_f32.next_down())
+}
+
 pub fn run_parameter_scan(
     base: &SimulationConfig,
     param_name: &str,
     values: &[f64],
+) -> AppResult<Vec<ScanPoint>> {
+    run_parameter_scan_with_progress(base, param_name, values, |_| {})
+}
+
+pub fn run_parameter_scan_with_progress(
+    base: &SimulationConfig,
+    param_name: &str,
+    values: &[f64],
+    mut on_progress: impl FnMut(f32),
 ) -> AppResult<Vec<ScanPoint>> {
     if values.is_empty() {
         return Err(AppError::Validation("scan values must not be empty".into()));
@@ -1373,6 +1391,7 @@ pub fn run_parameter_scan(
             peak_torque: result.metrics.peak_torque,
             settled: result.metrics.settled,
         });
+        on_progress(points.len() as f32 / values.len() as f32);
     }
     points.sort_by(|a, b| a.param_value.total_cmp(&b.param_value));
     Ok(points)
@@ -1446,17 +1465,22 @@ mod tests {
     #[test]
     fn run_can_be_cancelled_without_fake_success() {
         let mut calls = 0u32;
+        let mut progress = Vec::new();
         let result = run_pmsm_foc_with_hooks(
             &SimulationConfig::default(),
             || {
                 calls += 1;
-                calls > 100
+                calls > 137
             },
-            |_| {},
+            |value| progress.push(value),
         )
         .unwrap();
         assert!(result.metrics.cancelled);
-        assert!(result.metrics.steps_executed < SimulationConfig::default().total_steps().unwrap());
+        assert_eq!(result.metrics.steps_executed, 137);
+        let total = result.config.total_steps().unwrap() as f32;
+        assert_eq!(progress.last(), Some(&(137.0 / total)));
+        assert!(progress.iter().all(|&value| value < 1.0));
+        assert!(step_progress(MAX_TOTAL_STEPS - 1, MAX_TOTAL_STEPS) < 1.0);
     }
 
     #[test]
@@ -1532,7 +1556,12 @@ mod tests {
             duration_s: 0.15,
             ..Default::default()
         };
-        let scan = run_parameter_scan(&config, "speed", &[120.0, 60.0]).unwrap();
+        let mut progress = Vec::new();
+        let scan = run_parameter_scan_with_progress(&config, "speed", &[120.0, 60.0], |value| {
+            progress.push(value);
+        })
+        .unwrap();
+        assert_eq!(progress, [0.5, 1.0]);
         assert_eq!(scan.len(), 2);
         assert!(scan[0].param_value < scan[1].param_value);
         assert!(scan.iter().all(|p| p.final_speed.is_finite()));

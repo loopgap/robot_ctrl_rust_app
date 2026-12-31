@@ -50,6 +50,9 @@ jobs:
           go-version-file: scripts/go/rusktask/go.mod
           cache: false  # rusktask has no external deps (no go.sum)
 
+      - name: Test release and workspace helpers
+        run: go -C scripts/go/rusktask test ./...
+
       - name: Process file residue audit
         shell: bash
         run: |
@@ -118,7 +121,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --locked --workspace --all-targets -- -D warnings
 
   # ── Feature-combination matrix ──────────────────────────
   # Every declared feature combination must at least type-check;
@@ -147,17 +150,18 @@ jobs:
         run: |
           set -euo pipefail
           # robot_control_rust: library must compile under any feature subset
-          for features in "" "hardware" "llm" "mcp" "hardware,llm" "hardware,mcp"; do
+          for features in "" "hardware" "llm" "mcp" "hardware,llm" "hardware,mcp" "llm,mcp" "hardware,llm,mcp"; do
             echo "::group::robot_control_rust [${features:-none}]"
-            cargo check -p robot_control_rust --no-default-features ${features:+--features "$features"}
+            cargo check --locked -p robot_control_rust --no-default-features ${features:+--features "$features"}
             echo "::endgroup::"
           done
           # rust_tools_suite: every interface combination must compile
           for features in "gui" "cli" "gui,cli" "gui,jwt" "full"; do
             echo "::group::rust_tools_suite [$features]"
-            cargo check -p rust_tools_suite --no-default-features --features "$features"
+            cargo check --locked -p rust_tools_suite --no-default-features --features "$features"
             echo "::endgroup::"
           done
+          cargo test --locked -p rust_tools_suite --no-default-features --features cli
 
   # ── Tests (cross-platform matrix) ───────────────────────
   test:
@@ -188,7 +192,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --workspace
+          cargo test --locked --workspace
 
   # ── Documentation build ─────────────────────────────────
   doc:
@@ -216,7 +220,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
         run: |
           set -euo pipefail
-          cargo doc --workspace --no-deps
+          cargo doc --locked --workspace --no-deps
 
   # ── Release infrastructure smoke test ───────────────────
   release-workflow-smoke-test:
@@ -239,7 +243,7 @@ jobs:
             echo "::error::Cargo.toml not found"
             exit 1
           fi
-          if ! grep -q 'robot_control_rust' Cargo.toml || ! grep -q 'rust_tools_suite' Cargo.toml; then
+          if ! grep -q 'robot_control_rust' Cargo.toml || ! grep -q 'rust_tools_suite' Cargo.toml || ! grep -q 'crates/desktop_ui' Cargo.toml; then
             echo "::error::Cargo.toml missing workspace members (robot_control_rust, rust_tools_suite)"
             exit 1
           fi

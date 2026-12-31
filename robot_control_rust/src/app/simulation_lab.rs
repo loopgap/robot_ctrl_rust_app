@@ -1,6 +1,7 @@
 use robot_control_core::error::{AppError, AppResult};
 use robot_control_core::simulation::{
-    run_parameter_scan, run_pmsm_foc_with_hooks, ScanPoint, SimulationConfig, SimulationRunResult,
+    run_parameter_scan_with_progress, run_pmsm_foc_with_hooks, ScanPoint, SimulationConfig,
+    SimulationRunResult,
 };
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
@@ -122,6 +123,7 @@ impl SimulationLabState {
         self.progress = 0.0;
         self.status = "Running".into();
         self.running = true;
+        self.result = None;
         self.result_rx = Some(result_rx);
         self.scan_rx = None;
         self.progress_rx = Some(progress_rx);
@@ -138,20 +140,24 @@ impl SimulationLabState {
         let config = self.config.clone();
         let param = self.selected_scan_param().to_owned();
         let (scan_tx, scan_rx) = mpsc::channel();
+        let (progress_tx, progress_rx) = mpsc::channel();
         thread::Builder::new()
             .name("simulation-lab-scan".into())
             .spawn(move || {
-                let _ =
-                    scan_tx.send(run_parameter_scan(&config, &param, &values).map_err(ui_err_text));
+                let outcome = run_parameter_scan_with_progress(&config, &param, &values, |value| {
+                    let _ = progress_tx.send(value);
+                });
+                let _ = scan_tx.send(outcome.map_err(ui_err_text));
             })
             .map_err(|err| format!("failed to spawn scan worker: {err}"))?;
 
         self.progress = 0.0;
         self.status = "Scanning".into();
         self.running = true;
+        self.scan_results.clear();
         self.result_rx = None;
         self.scan_rx = Some(scan_rx);
-        self.progress_rx = None;
+        self.progress_rx = Some(progress_rx);
         self.cancel_tx = None;
         Ok(())
     }
@@ -168,16 +174,9 @@ impl SimulationLabState {
     }
 
     pub fn poll(&mut self) {
-        if let Some(rx) = &self.progress_rx {
-            while let Ok(value) = rx.try_recv() {
-                self.progress = value.clamp(0.0, 1.0);
-            }
-        }
-
         if let Some(rx) = self.result_rx.take() {
             match rx.try_recv() {
                 Ok(Ok(result)) => {
-                    self.progress = 1.0;
                     self.running = false;
                     self.status = if result.metrics.cancelled {
                         "Cancelled".into()
@@ -186,13 +185,11 @@ impl SimulationLabState {
                     };
                     self.result = Some(result);
                     self.cancel_tx = None;
-                    self.progress_rx = None;
                 }
                 Ok(Err(err)) => {
                     self.running = false;
                     self.status = format!("Failed: {err}");
                     self.cancel_tx = None;
-                    self.progress_rx = None;
                 }
                 Err(TryRecvError::Empty) => {
                     self.result_rx = Some(rx);
@@ -201,7 +198,6 @@ impl SimulationLabState {
                     self.running = false;
                     self.status = "Simulation worker disconnected".into();
                     self.cancel_tx = None;
-                    self.progress_rx = None;
                 }
             }
         }
@@ -209,7 +205,6 @@ impl SimulationLabState {
         if let Some(rx) = self.scan_rx.take() {
             match rx.try_recv() {
                 Ok(Ok(points)) => {
-                    self.progress = 1.0;
                     self.running = false;
                     self.status = "Scan completed".into();
                     self.scan_results = points;
@@ -220,14 +215,21 @@ impl SimulationLabState {
                 }
                 Err(TryRecvError::Empty) => {
                     self.scan_rx = Some(rx);
-                    if self.running {
-                        self.progress = (self.progress + 0.03).min(0.95);
-                    }
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.running = false;
                     self.status = "Scan worker disconnected".into();
                 }
+            }
+        }
+
+        // Both workers send their final progress before the result, even on cancellation.
+        if let Some(rx) = &self.progress_rx {
+            if let Some(value) = rx.try_iter().last() {
+                self.progress = value.clamp(0.0, 1.0);
+            }
+            if !self.running {
+                self.progress_rx = None;
             }
         }
     }
@@ -464,6 +466,90 @@ mod tests {
         state.poll(); // Should not panic when idle
         assert!(!state.running);
     }
+
+    #[test]
+    fn poll_preserves_partial_progress_on_cancellation() {
+        let mut state = SimulationLabState::new();
+        let (result_tx, result_rx) = mpsc::channel();
+        let (progress_tx, progress_rx) = mpsc::channel();
+        state.running = true;
+        state.result_rx = Some(result_rx);
+        state.progress_rx = Some(progress_rx);
+        let mut remaining = 1;
+        let result = run_pmsm_foc_with_hooks(
+            &state.config,
+            || {
+                remaining -= 1;
+                remaining < 0
+            },
+            |value| progress_tx.send(value).unwrap(),
+        )
+        .unwrap();
+        result_tx.send(Ok(result)).unwrap();
+
+        state.poll();
+        assert_eq!(state.status, "Cancelled");
+        assert_eq!(
+            state.progress,
+            1.0 / state.config.total_steps().unwrap() as f32
+        );
+        assert!(state.progress_rx.is_none());
+    }
+
+    #[test]
+    fn polling_a_scan_does_not_advance_progress() {
+        let mut state = SimulationLabState::new();
+        let (_tx, rx) = mpsc::channel();
+        state.scan_rx = Some(rx);
+        state.running = true;
+        state.progress = 0.5;
+        state.poll();
+        assert_eq!(state.progress, 0.5);
+    }
+
+    #[test]
+    fn starting_a_run_discards_previous_result_and_channels() {
+        let mut state = SimulationLabState::new();
+        state.duration_text = "0.000001".into();
+        state.result = Some(run_pmsm_foc_with_hooks(&state.config, || true, |_| {}).unwrap());
+        let (stale_tx, stale_rx) = mpsc::channel();
+        let (stale_progress_tx, stale_progress_rx) = mpsc::channel();
+        state.result_rx = Some(stale_rx);
+        state.progress_rx = Some(stale_progress_rx);
+        state.progress = 1.0;
+
+        state.start_run().unwrap();
+
+        assert!(state.result.is_none());
+        assert!(state.export_csv_text().is_empty());
+        assert_eq!(state.progress, 0.0);
+        assert!(stale_tx.send(Err("stale result".into())).is_err());
+        assert!(stale_progress_tx.send(1.0).is_err());
+    }
+
+    #[test]
+    fn starting_a_scan_discards_previous_points_and_channels() {
+        let mut state = SimulationLabState::new();
+        state.duration_text = "0.000001".into();
+        state.scan_results.push(ScanPoint {
+            param_name: "speed".into(),
+            param_value: 1.0,
+            final_speed: 1.0,
+            speed_error_pct: 0.0,
+            peak_torque: 0.0,
+            settled: true,
+        });
+        let (stale_tx, stale_rx) = mpsc::channel();
+        state.scan_rx = Some(stale_rx);
+        state.progress = 1.0;
+
+        state.start_scan().unwrap();
+
+        assert!(state.scan_results.is_empty());
+        assert_eq!(state.progress, 0.0);
+        assert!(stale_tx.send(Ok(Vec::new())).is_err());
+    }
+
     #[test]
     fn parse_finite_valid() {
         assert!((parse_finite("3.25", "test").unwrap() - 3.25).abs() < 0.01);

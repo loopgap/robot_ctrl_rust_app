@@ -4,10 +4,48 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestWindowsInstallerNSISVersion(t *testing.T) {
+	template, err := os.ReadFile(filepath.Join("..", "..", "nsis", "installer.nsi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crlf := strings.ReplaceAll(strings.ReplaceAll(string(template), "\r\n", "\n"), "\n", "\r\n")
+	for _, version := range []string{"0.3.0", "0.3.0-rc.1"} {
+		rendered := renderWindowsInstallerNSIS(crlf, version, "stage", "output")
+		if !strings.Contains(rendered, `VIProductVersion "0.3.0.0"`) ||
+			!strings.Contains(rendered, `VIAddVersionKey "ProductVersion" "`+version+`"`) ||
+			strings.Count(rendered, `OutFile "`) != 1 {
+			t.Fatalf("invalid NSIS rendering for %s:\n%s", version, rendered)
+		}
+	}
+}
+
+func TestIExpressDocsMatchInstallerPayload(t *testing.T) {
+	for _, includeDocs := range []bool{false, true} {
+		stage := t.TempDir()
+		sedPath := filepath.Join(stage, "setup.sed")
+		if err := writeIExpressFiles(stage, sedPath, "setup.exe", "0.3.0", includeDocs); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{sedPath, filepath.Join(stage, "install.ps1")} {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"help_index.html", "docs_bundle.zip"} {
+				if strings.Contains(string(data), name) != includeDocs {
+					t.Errorf("%s refers to %s inconsistently with includeDocs=%t", path, name, includeDocs)
+				}
+			}
+		}
+	}
+}
 
 func TestRenderWindowsInstallerNSISUsesNativePaths(t *testing.T) {
 	template := strings.Join([]string{

@@ -29,7 +29,7 @@ echo "  OK: tests passed"
 if [ -f scripts/workspace-governance.json ]; then
   echo ">>> [4/6] workspace structure guard"
   if command -v go >/dev/null 2>&1 && [ -f scripts/go/rusktask/main.go ]; then
-    cd scripts/go/rusktask && go run . workspace-guard --mode audit --strict && cd ../..
+    go -C scripts/go/rusktask run . workspace-guard --mode audit --strict
     echo "  OK: workspace structure validated"
   else
     echo "  SKIP: Go not available for workspace guard"
@@ -45,7 +45,7 @@ if [ -f .cargo/audit.toml ] && [ -f deny.toml ]; then
   deny_ignores=$(grep '"RUSTSEC-' deny.toml | tr -d ' ' | sort)
   if [ "$audit_ignores" != "$deny_ignores" ]; then
     echo "  ERROR: .cargo/audit.toml and deny.toml advisory ignore lists differ!"
-    diff <(echo "$audit_ignores") <(echo "$deny_ignores") || true
+    printf '.cargo/audit.toml\n%s\ndeny.toml\n%s\n' "$audit_ignores" "$deny_ignores"
     exit 1
   fi
   echo "  OK: advisory configs in sync ($(echo "$audit_ignores" | wc -l) entries)"

@@ -1,0 +1,31 @@
+# v0.3.1
+
+## Highlights
+
+- The Windows builds of Robot Control and Rust Tools Suite now open a native GPUI 0.3 workbench. The shared `desktop_ui` crate provides window sizing, keyboard focus navigation, and light and dark palettes.
+- Robot Control lets you select a serial port and baud rate, start or stop the control loop, and review traffic. The current trace shows up to 240 recent samples and leaves gaps at non-finite readings. Open the full workspace for protocol analysis and controller tuning.
+- Rust Tools Suite can process clipboard or file input for checksums, JSON, logs, URL encoding, time conversion, Base64, CSV, and regular expressions. The UUID generator accepts a pasted count from 1 to 1,000. Copy or save the result, or continue in the full editor with the selected tool and its data.
+
+## Fixes
+
+- Simulation cancellation preserves actual progress, parameter scans report completed points, and background polling receives results after leaving the simulation page. Starting a new task clears previous results and isolates its channels.
+- Connection fault translations remain available in builds without the GPUI workbench.
+- Emergency stop stays latched when serial telemetry arrives and is cleared only by an explicit restart. Stop commands retain priority when normal queues are full, and CAN simulation uses the shared broadcast encoder.
+- Robot Control waits for a connection result before reporting success. Rescans preserve the active serial target, changing a target cancels its pending retries, and paused reconnects can resume. Cancelling a queued connection signals its I/O worker to stop.
+- Robot Control confirms manual saves after writing the preferences file, retries failed writes, and drains pending writes on exit. Unchanged settings skip the next save interval.
+- The MCP server counts calls across all seven tools. History queries return the most recent 500 states or 200 packets in chronological order. PID changes through stdio affect the in-memory session only.
+- Rust Tools Suite keeps whitespace-only decoder output, sizes full-editor tabs to their labels, and reports startup errors. Both `--doctor` and `doctor` run diagnostics in CLI builds and report whether system logs were checked.
+- Release rehearsal validates the candidate commit, all four packages and their checksums before tagging. The macOS archive includes Intel and Apple silicon executables. Windows packaging uses four numeric version fields for NSIS and respects `--skip-docs` with IExpress.
+
+## Verification
+
+- [x] ./scripts/windows/task.ps1 preflight
+- [x] Local release artifact smoke checks completed
+- [ ] GitHub release workflow verifies uploaded artifacts and checksums
+
+## Migration Notes
+
+- Windows desktop builds with GPUI require Rust 1.89 or later for the locked `smol_str 0.3.7` dependency. The local verification toolchain is Rust 1.101.0 for `x86_64-pc-windows-msvc`.
+- Run `robot_control_rust.exe --classic` or `rust_tools_suite.exe --classic` to open the eframe editor directly. Linux, macOS, and desktop builds without the `gpui` feature start in that editor.
+- On Windows, switching from the workbench to the full editor passes the running application state to the editor. Closing the workbench ends the session. Restart the application to return to the workbench.
+- JWT inspection and AT32 bootloader operations use the full tools editor. The `cli` feature and the separate `robot_control_mcp --stdio` entry point remain available.
