@@ -34,11 +34,13 @@ go run . preflight
 - `release-sync [--mode audit|apply] [--prune-local-tags-not-on-remote] [--sync-local-tags-to-remote] [--clean-orphan-notes] [--skip-remote] [--strict]`: release tags/notes state audit and normalization.
 - `workflow-seal [--mode audit|apply] [--prune-local-tags-not-on-remote] [--clean-orphan-notes] [--skip-remote]`: one-command workflow seal pipeline.
 - `update-release-index [--skip-remote]`: rebuild release_notes/RELEASE_INDEX.md.
-- `package-windows-installer [--version <X.Y.Z>] [--build-tag <yyyymmdd>] [--prefer-iexpress] [--skip-build]`: native Windows installer packaging flow (NSIS with iExpress fallback).
-- `package-windows-assets [--version <X.Y.Z>] [--output-dir <dir>] [--skip-build]`: native Windows portable assets packaging flow.
+- `package-windows-installer [--version <X.Y.Z>] [--build-tag <yyyymmdd>] [--prefer-iexpress] [--skip-build] [--docs-root <dir>|--skip-docs]`: native Windows installer packaging flow (NSIS with IExpress fallback).
+- `package-windows-assets [--version <X.Y.Z>] [--output-dir <dir>] [--skip-build] [--docs-root <dir>|--skip-docs]`: native Windows portable assets packaging flow.
 - `package-windows-portable-installer [--version <X.Y.Z>] [--output-dir <dir>] [--skip-build]`: build portable installer bundle zip with install/uninstall scripts.
 - `workspace-cleanup [--mode audit|apply] [--strict]`: workspace transient artifact governance.
 - `workspace-guard [--mode audit|apply] [--strict] [--use-staged-paths]`: workspace structure/path policy guard.
 - `release-notes validate`: release notes structure and readiness validation.
+
+The installer and assets commands package four executables: `robot_control_rust.exe`, the GUI `rust_tools_suite.exe`, the separate console CLI `rust_tools_suite_cli.exe`, and `robot_control_mcp.exe`. Use `rust_tools_suite_cli.exe` for `--help`, `connect`, and `doctor`. Offline help is included by default; `--docs-root` reuses an existing help bundle and cannot be combined with `--skip-docs`. NSIS provides an uninstaller. IExpress has no registered uninstaller; its extracted `install.ps1` accepts `-InstallDir <dir> -NoLaunch` for isolated installation checks, followed by manual removal.
 
 More release and rollback commands will be migrated from PowerShell and Make targets in later phases.

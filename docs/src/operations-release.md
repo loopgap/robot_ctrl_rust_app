@@ -37,7 +37,7 @@ git push --no-follow-tags origin develop
 gh workflow run release.yml --ref develop -f tag_name=v0.3.1 -f rehearsal=true
 ```
 
-3. 在 Actions 核对候选提交 SHA。确认 `Verify release notes and artifacts` 成功，`Publish Release` 和 `Publish Draft On Failure` 均为跳过。下载四个包和校验清单后，在同一目录运行 `sha256sum --check checksums-sha256.txt`。
+3. 在 Actions 核对候选提交 SHA。确认质量门禁、离线帮助构建、三个平台的构建与包内冒烟检查，以及 `Verify release notes and artifacts` 均成功，`Publish Release` 和 `Publish Draft On Failure` 均为跳过。下载四个包和校验清单后，在同一目录运行 `sha256sum --check checksums-sha256.txt`。预演只保存 Actions 产物，不创建标签、正式 Release 或失败草稿。
 
 ## 正式发布
 
@@ -88,9 +88,10 @@ Release 工作流会在发布前执行：
 
 1. 校验标签格式、工作区版本和提交在 `origin/develop` 上的可达性。
 2. fmt、clippy、test、doc 全量检查。
-3. 构建 Windows、Linux 和 macOS 包，运行 Windows 打包辅助程序测试，并通过 `lipo` 确认两个 macOS 程序均包含 arm64 和 x86_64。
+3. 生成离线帮助，构建包含两个桌面应用、CLI 与独立 MCP 入口的 Windows、Linux 和 macOS 包。Windows 将工具 CLI 单独打包为 `rust_tools_suite_cli.exe`，保留 GUI 入口；Linux/macOS 的工具套件共用 GUI 与 CLI 程序。通过 `lipo` 确认三个 macOS 程序均包含 arm64 和 x86_64。
 4. 校验发布说明的标题、正文及必备检查项，严格模式要求勾选 preflight，其他检查按实际完成情况记录。
-5. 确认四个发布包均非空，生成并验证统一的 SHA-256 清单。
+5. 检查包内程序与帮助内容，执行不接硬件的 CLI 和 MCP 冒烟检查。在干净 runner 上验证 Windows NSIS 和 Linux DEB 的安装与卸载；macOS 在 Apple silicon 与 Intel runner 上分别运行同一通用归档的 CLI 和 MCP 冒烟检查。
+6. 确认四个发布包均非空，生成并验证统一的 SHA-256 清单。
 
 ## 发布后验收
 

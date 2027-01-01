@@ -12,7 +12,7 @@
 
 ## 🌟 最新核心特性 (Features)
 
-- **双系统支持 (Windows 10+ & Ubuntu 20.04+)**：在主应用与工具套件中提供无阻塞通信与带回退重试的稳健文件 I/O 与串口枚举机制。
+- **跨平台支持**：主应用与工具套件支持 Windows、Linux 和 macOS，提供无阻塞通信、文件 I/O 与串口枚举。发行包的架构与系统依赖见[安装指南](docs/src/installation.md)。
 - **无阻塞的并发通信基架 (Non-blocking I/O)**：通过 `ConnectionProvider` 统一收拢协议层，利用 `std::sync::mpsc` 与 `thread::spawn` 将计算与通信从 UI 渲染帧中完全剥离，界面响应刷新再创新高。
 - **智能 Git 工作流**：`rusktask smart-bump` 支持 SemVer 升号、annotated tag 和发布说明草稿生成。
 - **桌面工作台**　从 0.3.1 起，两款应用在 Windows 上默认打开 GPUI 工作台。串口监测和常用文本处理可在工作台完成。专业功能在 egui 界面中继续使用当前状态。其他平台和未启用 `gpui` 的桌面构建直接打开专业界面。
@@ -77,7 +77,7 @@ cargo run -p rust_tools_suite
 1. 在 `develop` 分支同步根 `Cargo.toml`、`Cargo.lock` 和对应版本的发布说明。
 2. 运行 `.\scripts\task.ps1 preflight`，据实填写验证记录。预演可用 `--mode draft` 检查说明结构，正式发布前按下方清单执行 `--mode release` 校验。
 3. 将通过检查的提交推送到 `develop`。运行 `gh workflow run release.yml --ref develop -f tag_name=v0.3.1 -f rehearsal=true`，按实际版本替换标签名。预演使用触发时的提交，跳过正式版和草稿发布。正式发布时，向远端推送指向已验证提交的版本标签。
-4. 在 Release 页面按下方清单核验安装包与校验文件。
+4. 预演时在 Actions 下载产物并按下方清单核验安装包与校验文件；正式发布后再核对 Release 页面。各平台包均包含 CLI、MCP 入口和离线帮助，安装与运行检查范围见[发布操作手册](docs/src/operations-release.md)。
 
 ## Release 发布验证清单
 

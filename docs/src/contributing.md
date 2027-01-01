@@ -220,7 +220,6 @@ Closes #123
 ## 联系方式
 
 - GitHub Issues: [问题追踪](https://github.com/loopgap/robot_ctrl_rust_app/issues)
-- GitHub Discussions: [讨论区](https://github.com/loopgap/robot_ctrl_rust_app/discussions)
 
 ## 感谢贡献
 

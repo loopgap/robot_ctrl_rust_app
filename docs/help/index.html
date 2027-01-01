@@ -104,7 +104,8 @@
       <ul>
         <li>本地自动化入口：<code>.\scripts\task.ps1 workflow-seal</code>、<code>.\scripts\task.ps1 check</code>、<code>.\scripts\task.ps1 preflight</code></li>
         <li>每个版本提供 Windows x64 安装包与便携 ZIP、Linux amd64 DEB、macOS 通用压缩包（Apple silicon 和 Intel）以及 <code>checksums-sha256.txt</code>。</li>
-        <li>Windows NSIS 安装包包含两个应用。需要离线手册时，请使用本地默认构建的便携 ZIP，或通过 <code>--prefer-iexpress</code> 生成带手册的安装包。GitHub 预演和发布为两种 Windows 包启用 <code>--skip-docs</code>。</li>
+        <li>三个平台的发布包均包含机器人控制应用、工具套件、独立的 MCP 入口及离线帮助。Windows 使用 <code>rust_tools_suite_cli.exe</code> 执行 CLI 命令，保留 <code>rust_tools_suite.exe</code> 作为 GUI 入口；Linux 与 macOS 共用 <code>rust_tools_suite</code>。Windows NSIS、IExpress 和便携 ZIP 默认携带手册；本地显式使用 <code>--skip-docs</code> 时才省略帮助。</li>
+        <li>GitHub 预演保存候选提交的构建与校验产物，跳过正式 Release 和失败草稿发布；预演本身不会创建版本标签。</li>
       </ul>
     </section>
     <section class="card section" id="troubleshooting">

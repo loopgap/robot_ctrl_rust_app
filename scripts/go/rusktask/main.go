@@ -2224,8 +2224,13 @@ func runPackageWindowsInstaller(args []string) int {
 	preferIExpress := fs.Bool("prefer-iexpress", false, "Prefer iExpress packaging even when NSIS is available")
 	skipBuild := fs.Bool("skip-build", false, "Skip cargo build in installer packaging")
 	skipDocs := fs.Bool("skip-docs", false, "Skip mdbook docs bundle packaging")
+	docsRoot := fs.String("docs-root", "", "Use an existing help_index.html and docs bundle directory")
 
 	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if *skipDocs && strings.TrimSpace(*docsRoot) != "" {
+		fmt.Fprintln(os.Stderr, "--docs-root cannot be combined with --skip-docs")
 		return exitUsage
 	}
 
@@ -2236,6 +2241,8 @@ func runPackageWindowsInstaller(args []string) int {
 	mainManifestPath := filepath.Join(repoRoot, filepath.FromSlash("robot_control_rust/Cargo.toml"))
 	mainExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/robot_control_rust.exe"))
 	suiteExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/rust_tools_suite.exe"))
+	mcpExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/robot_control_mcp.exe"))
+	cliExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/rust_tools_suite_cli.exe"))
 	archDoc := filepath.Join(repoRoot, filepath.FromSlash("robot_control_rust/ARCHITECTURE_AND_USAGE.md"))
 	issTemplatePath := filepath.Join(repoRoot, filepath.FromSlash("scripts/nsis/installer.nsi"))
 	stageDir := filepath.Join(repoRoot, filepath.FromSlash("release_artifacts/windows-x64/stage"))
@@ -2255,7 +2262,7 @@ func runPackageWindowsInstaller(args []string) int {
 		}
 	}
 
-	for _, required := range []string{mainExe, suiteExe, issTemplatePath} {
+	for _, required := range []string{mainExe, suiteExe, mcpExe, cliExe, issTemplatePath} {
 		if !fileExists(required) {
 			fmt.Fprintf(os.Stderr, "required file not found: %s\n", required)
 			return exitExecution
@@ -2275,13 +2282,11 @@ func runPackageWindowsInstaller(args []string) int {
 		return exitExecution
 	}
 
-	if err := copyFile(mainExe, filepath.Join(stageDir, "robot_control_rust.exe")); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		return exitExecution
-	}
-	if err := copyFile(suiteExe, filepath.Join(stageDir, "rust_tools_suite.exe")); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		return exitExecution
+	for _, source := range []string{mainExe, suiteExe, mcpExe, cliExe} {
+		if err := copyFile(source, filepath.Join(stageDir, filepath.Base(source))); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			return exitExecution
+		}
 	}
 	if fileExists(archDoc) {
 		if err := copyFile(archDoc, filepath.Join(stageDir, "ARCHITECTURE_AND_USAGE.md")); err != nil {
@@ -2294,7 +2299,7 @@ func runPackageWindowsInstaller(args []string) int {
 		makensisPath = findMakensisExecutable()
 	}
 	if !*skipDocs {
-		if err := packageDocsBundle(repoRoot, stageDir, makensisPath == ""); err != nil {
+		if err := prepareReleaseDocs(repoRoot, stageDir, *docsRoot, makensisPath == ""); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return exitExecution
 		}
@@ -2308,6 +2313,11 @@ func runPackageWindowsInstaller(args []string) int {
 
 		expectedInstaller := filepath.Join(outputDir, fmt.Sprintf("robot_control_suite_%s_windows_x64-setup.exe", resolvedVersion))
 		templateContent := renderWindowsInstallerNSIS(string(templateContentBytes), resolvedVersion, stageDir, outputDir)
+		templateContent, err = renderWindowsInstallerDocumentation(templateContent, stageDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to render installer documentation: %v\n", err)
+			return exitExecution
+		}
 
 		if err := writeTextFile(generatedNsiPath, templateContent, 0o644); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
@@ -2391,6 +2401,16 @@ func renderWindowsInstallerNSIS(templateContent string, version string, stageDir
 		`File "target\release\rust_tools_suite.exe"`,
 		fmt.Sprintf(`File %q`, filepath.Clean(filepath.Join(stageDir, "rust_tools_suite.exe"))),
 	)
+	rendered = strings.ReplaceAll(
+		rendered,
+		`File "target\release\robot_control_mcp.exe"`,
+		fmt.Sprintf(`File %q`, filepath.Clean(filepath.Join(stageDir, "robot_control_mcp.exe"))),
+	)
+	rendered = strings.ReplaceAll(
+		rendered,
+		`File "target\release\rust_tools_suite_cli.exe"`,
+		fmt.Sprintf(`File %q`, filepath.Clean(filepath.Join(stageDir, "rust_tools_suite_cli.exe"))),
+	)
 
 	outFileLine := fmt.Sprintf("OutFile %q", filepath.Clean(expectedInstaller))
 	outFilePattern := regexp.MustCompile(`(?m)^OutFile\s+".*"\r?$`)
@@ -2401,6 +2421,50 @@ func renderWindowsInstallerNSIS(templateContent string, version string, stageDir
 	return rendered + "\n" + outFileLine + "\n"
 }
 
+func renderWindowsInstallerDocumentation(templateContent, stageDir string) (string, error) {
+	var install, uninstall strings.Builder
+	var directories []string
+	quote := func(value string) string { return `"` + strings.ReplaceAll(value, "$", "$$") + `"` }
+	addFile := func(relative string) {
+		target := filepath.Join("$INSTDIR", strings.ReplaceAll(relative, "$", "$$"))
+		fmt.Fprintf(&install, "    SetOutPath \"%s\"\n    File %s\n", filepath.Dir(target), quote(filepath.Join(stageDir, relative)))
+		fmt.Fprintf(&uninstall, "    Delete \"%s\"\n", target)
+	}
+	for _, name := range []string{"ARCHITECTURE_AND_USAGE.md", "help_index.html"} {
+		if fileExists(filepath.Join(stageDir, name)) {
+			addFile(name)
+		}
+	}
+	docsDir := filepath.Join(stageDir, "docs")
+	if fileExists(docsDir) {
+		if err := filepath.WalkDir(docsDir, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			relative, err := filepath.Rel(stageDir, path)
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				directories = append(directories, relative)
+			} else if entry.Type().IsRegular() {
+				addFile(relative)
+			} else {
+				return fmt.Errorf("unsupported documentation file: %s", path)
+			}
+			return nil
+		}); err != nil {
+			return "", err
+		}
+	}
+	for i := len(directories) - 1; i >= 0; i-- {
+		fmt.Fprintf(&uninstall, "    RMDir \"%s\"\n", filepath.Join("$INSTDIR", strings.ReplaceAll(directories[i], "$", "$$")))
+	}
+	install.WriteString("    SetOutPath \"$INSTDIR\"\n")
+	templateContent = strings.ReplaceAll(templateContent, "    ; @INSTALL_DOCUMENTATION@", strings.TrimSuffix(install.String(), "\n"))
+	return strings.ReplaceAll(templateContent, "    ; @UNINSTALL_DOCUMENTATION@", strings.TrimSuffix(uninstall.String(), "\n")), nil
+}
+
 func runPackageWindowsAssets(args []string) int {
 	fs := flag.NewFlagSet("package-windows-assets", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -2408,8 +2472,13 @@ func runPackageWindowsAssets(args []string) int {
 	outputDir := fs.String("output-dir", "", "Output directory for packaged assets")
 	skipBuild := fs.Bool("skip-build", false, "Skip cargo build in assets packaging")
 	skipDocs := fs.Bool("skip-docs", false, "Skip mdbook docs bundle packaging")
+	prebuiltDocs := fs.String("docs-root", "", "Use an existing help_index.html and docs bundle directory")
 
 	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if *skipDocs && strings.TrimSpace(*prebuiltDocs) != "" {
+		fmt.Fprintln(os.Stderr, "--docs-root cannot be combined with --skip-docs")
 		return exitUsage
 	}
 
@@ -2420,6 +2489,8 @@ func runPackageWindowsAssets(args []string) int {
 	mainManifestPath := filepath.Join(repoRoot, filepath.FromSlash("robot_control_rust/Cargo.toml"))
 	mainExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/robot_control_rust.exe"))
 	suiteExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/rust_tools_suite.exe"))
+	mcpExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/robot_control_mcp.exe"))
+	cliExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/rust_tools_suite_cli.exe"))
 	archDoc := filepath.Join(repoRoot, filepath.FromSlash("robot_control_rust/ARCHITECTURE_AND_USAGE.md"))
 	workspaceReadme := filepath.Join(repoRoot, "README.md")
 	tempRoot := filepath.Join(repoRoot, filepath.FromSlash("release_artifacts/windows-x64/release-assets-tmp"))
@@ -2441,7 +2512,7 @@ func runPackageWindowsAssets(args []string) int {
 		}
 	}
 
-	for _, required := range []string{mainExe, suiteExe, workspaceReadme} {
+	for _, required := range []string{mainExe, suiteExe, mcpExe, cliExe, workspaceReadme} {
 		if !fileExists(required) {
 			fmt.Fprintf(os.Stderr, "required file not found: %s\n", required)
 			return exitExecution
@@ -2466,7 +2537,7 @@ func runPackageWindowsAssets(args []string) int {
 	}
 
 	if !*skipDocs {
-		if err := packageDocsBundle(repoRoot, docsRoot, false); err != nil {
+		if err := prepareReleaseDocs(repoRoot, docsRoot, *prebuiltDocs, false); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			return exitExecution
 		}
@@ -2484,13 +2555,11 @@ func runPackageWindowsAssets(args []string) int {
 		return exitExecution
 	}
 
-	if err := copyFile(mainExe, filepath.Join(bundleRoot, "robot_control_rust.exe")); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		return exitExecution
-	}
-	if err := copyFile(suiteExe, filepath.Join(bundleRoot, "rust_tools_suite.exe")); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		return exitExecution
+	for _, source := range []string{mainExe, suiteExe, mcpExe, cliExe} {
+		if err := copyFile(source, filepath.Join(bundleRoot, filepath.Base(source))); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			return exitExecution
+		}
 	}
 	if err := copyFile(workspaceReadme, filepath.Join(bundleRoot, "README.md")); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
@@ -2928,6 +2997,8 @@ func runPackageWindowsPortableInstaller(args []string) int {
 	mainManifestPath := filepath.Join(repoRoot, filepath.FromSlash("robot_control_rust/Cargo.toml"))
 	releaseExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/robot_control_rust.exe"))
 	suiteExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/rust_tools_suite.exe"))
+	mcpExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/robot_control_mcp.exe"))
+	cliExe := filepath.Join(repoRoot, filepath.FromSlash("target/release/rust_tools_suite_cli.exe"))
 	archDoc := filepath.Join(repoRoot, filepath.FromSlash("robot_control_rust/ARCHITECTURE_AND_USAGE.md"))
 
 	resolvedVersion, err := resolveReleaseVersion(mainManifestPath, *version)
@@ -2943,13 +3014,11 @@ func runPackageWindowsPortableInstaller(args []string) int {
 		}
 	}
 
-	if !fileExists(releaseExe) {
-		fmt.Fprintf(os.Stderr, "release executable not found: %s\n", releaseExe)
-		return exitPrecondition
-	}
-	if !fileExists(suiteExe) {
-		fmt.Fprintf(os.Stderr, "suite executable not found: %s\n", suiteExe)
-		return exitPrecondition
+	for _, binary := range []string{releaseExe, suiteExe, mcpExe, cliExe} {
+		if !fileExists(binary) {
+			fmt.Fprintf(os.Stderr, "release executable not found: %s\n", binary)
+			return exitPrecondition
+		}
 	}
 	distRoot := filepath.Join(repoRoot, filepath.FromSlash("release_artifacts/windows-x64"))
 	bundleDir := filepath.Join(distRoot, "installer-bundle")
@@ -2973,13 +3042,11 @@ func runPackageWindowsPortableInstaller(args []string) int {
 		return exitExecution
 	}
 
-	if err := copyFile(releaseExe, filepath.Join(bundleDir, "robot_control_rust.exe")); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		return exitExecution
-	}
-	if err := copyFile(suiteExe, filepath.Join(bundleDir, "rust_tools_suite.exe")); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		return exitExecution
+	for _, source := range []string{releaseExe, suiteExe, mcpExe, cliExe} {
+		if err := copyFile(source, filepath.Join(bundleDir, filepath.Base(source))); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			return exitExecution
+		}
 	}
 	if fileExists(archDoc) {
 		if err := copyFile(archDoc, filepath.Join(bundleDir, "ARCHITECTURE_AND_USAGE.md")); err != nil {
@@ -2997,6 +3064,8 @@ func runPackageWindowsPortableInstaller(args []string) int {
 		"if not exist \"%TARGET%\" mkdir \"%TARGET%\"\r\n" +
 		"copy /Y \"%~dp0robot_control_rust.exe\" \"%TARGET%\\robot_control_rust.exe\" >nul\r\n" +
 		"copy /Y \"%~dp0rust_tools_suite.exe\" \"%TARGET%\\rust_tools_suite.exe\" >nul\r\n" +
+		"copy /Y \"%~dp0robot_control_mcp.exe\" \"%TARGET%\\robot_control_mcp.exe\" >nul\r\n" +
+		"copy /Y \"%~dp0rust_tools_suite_cli.exe\" \"%TARGET%\\rust_tools_suite_cli.exe\" >nul\r\n" +
 		"if exist \"%~dp0ARCHITECTURE_AND_USAGE.md\" copy /Y \"%~dp0ARCHITECTURE_AND_USAGE.md\" \"%TARGET%\\ARCHITECTURE_AND_USAGE.md\" >nul\r\n" +
 		"powershell -NoProfile -ExecutionPolicy Bypass -Command \"$s=(New-Object -ComObject WScript.Shell); $lnk=$s.CreateShortcut([System.IO.Path]::Combine($env:USERPROFILE,'Desktop','Robot Control Suite.lnk')); $lnk.TargetPath=[System.IO.Path]::Combine($env:LOCALAPPDATA,'Robot Control Suite','robot_control_rust.exe'); $lnk.WorkingDirectory=[System.IO.Path]::Combine($env:LOCALAPPDATA,'Robot Control Suite'); $lnk.Save();\"\r\n" +
 		"powershell -NoProfile -ExecutionPolicy Bypass -Command \"$sm=[Environment]::GetFolderPath('StartMenu'); $dir=Join-Path $sm 'Programs'; $s=(New-Object -ComObject WScript.Shell); $lnk=$s.CreateShortcut((Join-Path $dir 'Robot Control Suite.lnk')); $lnk.TargetPath=[System.IO.Path]::Combine($env:LOCALAPPDATA,'Robot Control Suite','robot_control_rust.exe'); $lnk.WorkingDirectory=[System.IO.Path]::Combine($env:LOCALAPPDATA,'Robot Control Suite'); $lnk.Save();\"\r\n" +
@@ -3009,6 +3078,8 @@ func runPackageWindowsPortableInstaller(args []string) int {
 		"set \"TARGET=%LOCALAPPDATA%\\Robot Control Suite\"\r\n" +
 		"del /F /Q \"%TARGET%\\robot_control_rust.exe\" 2>nul\r\n" +
 		"del /F /Q \"%TARGET%\\rust_tools_suite.exe\" 2>nul\r\n" +
+		"del /F /Q \"%TARGET%\\robot_control_mcp.exe\" 2>nul\r\n" +
+		"del /F /Q \"%TARGET%\\rust_tools_suite_cli.exe\" 2>nul\r\n" +
 		"del /F /Q \"%TARGET%\\ARCHITECTURE_AND_USAGE.md\" 2>nul\r\n" +
 		"del /F /Q \"%TARGET%\\Uninstall_RobotControlSuite_x64.cmd\" 2>nul\r\n" +
 		"rmdir \"%TARGET%\" 2>nul\r\n" +
@@ -3186,10 +3257,68 @@ func firstExistingPath(candidates []string) string {
 }
 
 func buildReleaseBinaries(repoRoot string) error {
-	if err := runCommand(repoRoot, "cargo", []string{"build", "--release", "--workspace"}, nil); err != nil {
+	if err := runCommand(repoRoot, "cargo", []string{"build", "--locked", "--release", "--workspace"}, nil); err != nil {
 		return fmt.Errorf("workspace release build failed: %w", err)
 	}
+	if err := runCommand(repoRoot, "cargo", []string{"build", "--locked", "--release", "-p", "rust_tools_suite", "--no-default-features", "--features", "cli", "--target-dir", "target/cli-release"}, nil); err != nil {
+		return fmt.Errorf("CLI release build failed: %w", err)
+	}
+	return copyFile(
+		filepath.Join(repoRoot, filepath.FromSlash("target/cli-release/release/rust_tools_suite.exe")),
+		filepath.Join(repoRoot, filepath.FromSlash("target/release/rust_tools_suite_cli.exe")),
+	)
+}
 
+func prepareReleaseDocs(repoRoot, outputRoot, sourceRoot string, createZip bool) error {
+	if strings.TrimSpace(sourceRoot) == "" {
+		return packageDocsBundle(repoRoot, outputRoot, createZip)
+	}
+	if !filepath.IsAbs(sourceRoot) {
+		sourceRoot = filepath.Join(repoRoot, sourceRoot)
+	}
+	rootInfo, err := os.Lstat(sourceRoot)
+	if err != nil || !rootInfo.IsDir() {
+		return fmt.Errorf("prebuilt documentation root must be a directory, not a link: %s", sourceRoot)
+	}
+	sourceRoot, err = filepath.EvalSymlinks(sourceRoot)
+	if err != nil {
+		return err
+	}
+	outputRoot, err = filepath.EvalSymlinks(outputRoot)
+	if err != nil {
+		return err
+	}
+	for _, roots := range [][2]string{{sourceRoot, outputRoot}, {outputRoot, sourceRoot}} {
+		if relative, err := filepath.Rel(roots[0], roots[1]); err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return errors.New("prebuilt documentation source and output directories must not overlap")
+		}
+	}
+	for _, relative := range []string{"help_index.html", "docs/index.html", "docs/book/index.html"} {
+		info, err := os.Lstat(filepath.Join(sourceRoot, filepath.FromSlash(relative)))
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("prebuilt documentation requires file %s", filepath.Join(sourceRoot, relative))
+		}
+	}
+	if err := filepath.WalkDir(filepath.Join(sourceRoot, "docs"), func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return fmt.Errorf("unsupported prebuilt documentation file: %s", path)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := copyFile(filepath.Join(sourceRoot, "help_index.html"), filepath.Join(outputRoot, "help_index.html")); err != nil {
+		return err
+	}
+	if err := copyDir(filepath.Join(sourceRoot, "docs"), filepath.Join(outputRoot, "docs")); err != nil {
+		return err
+	}
+	if createZip {
+		return zipDirContents(filepath.Join(outputRoot, "docs"), filepath.Join(outputRoot, "docs_bundle.zip"))
+	}
 	return nil
 }
 
@@ -3328,14 +3457,15 @@ func packageWindowsInstallerIExpress(repoRoot, version, buildTag, outputDir, sta
 
 func writeIExpressFiles(stageDir, sedPath, outputExe, version string, includeDocs bool) error {
 	installCmd := filepath.Join(stageDir, "install.cmd")
-	installCmdContent := "@echo off\r\nsetlocal\r\npowershell -NoProfile -ExecutionPolicy Bypass -STA -File \"%~dp0install.ps1\"\r\nif errorlevel 1 exit /b 1\r\nexit /b 0\r\n"
+	installCmdContent := "@echo off\r\nsetlocal\r\npowershell -NoProfile -ExecutionPolicy Bypass -STA -File \"%~dp0install.ps1\" %*\r\nif errorlevel 1 exit /b 1\r\nexit /b 0\r\n"
 	if err := writeTextFile(installCmd, installCmdContent, 0o644); err != nil {
 		return err
 	}
 
-	files := []string{"install.cmd", "robot_control_rust.exe", "rust_tools_suite.exe", "ARCHITECTURE_AND_USAGE.md", "install.ps1"}
+	files := []string{"install.cmd", "robot_control_rust.exe", "rust_tools_suite.exe", "robot_control_mcp.exe", "rust_tools_suite_cli.exe", "ARCHITECTURE_AND_USAGE.md", "install.ps1"}
 	installPs1Content := `param(
-    [string]$InstallDir
+    [string]$InstallDir,
+    [switch]$NoLaunch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -3347,15 +3477,19 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Copy-Item -Force (Join-Path $PSScriptRoot 'robot_control_rust.exe') (Join-Path $InstallDir 'robot_control_rust.exe')
 Copy-Item -Force (Join-Path $PSScriptRoot 'rust_tools_suite.exe') (Join-Path $InstallDir 'rust_tools_suite.exe')
+Copy-Item -Force (Join-Path $PSScriptRoot 'robot_control_mcp.exe') (Join-Path $InstallDir 'robot_control_mcp.exe')
+Copy-Item -Force (Join-Path $PSScriptRoot 'rust_tools_suite_cli.exe') (Join-Path $InstallDir 'rust_tools_suite_cli.exe')
 Copy-Item -Force (Join-Path $PSScriptRoot 'ARCHITECTURE_AND_USAGE.md') (Join-Path $InstallDir 'ARCHITECTURE_AND_USAGE.md')
 `
 	if includeDocs {
 		files = append(files, "help_index.html", "docs_bundle.zip")
 		installPs1Content += `Copy-Item -Force (Join-Path $PSScriptRoot 'help_index.html') (Join-Path $InstallDir 'help_index.html')
+# A caller may pass PowerShell 7's module path to Windows PowerShell 5.1.
+Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Archive/Microsoft.PowerShell.Archive.psd1') -Force
 Expand-Archive -LiteralPath (Join-Path $PSScriptRoot 'docs_bundle.zip') -DestinationPath (Join-Path $InstallDir 'docs') -Force
 `
 	}
-	installPs1Content += "Start-Process (Join-Path $InstallDir 'robot_control_rust.exe')\n"
+	installPs1Content += "if (-not $NoLaunch) { Start-Process (Join-Path $InstallDir 'robot_control_rust.exe') }\n"
 	if err := writeTextFile(filepath.Join(stageDir, "install.ps1"), installPs1Content, 0o644); err != nil {
 		return err
 	}
@@ -3380,8 +3514,8 @@ TargetName=%s
 FriendlyName=Robot Control Suite %s
 AppLaunched=install.cmd
 PostInstallCmd=<None>
-AdminQuietInstCmd=install.cmd
-UserQuietInstCmd=install.cmd
+AdminQuietInstCmd=install.cmd -NoLaunch
+UserQuietInstCmd=install.cmd -NoLaunch
 SourceFiles=SourceFiles
 [Strings]
 `, outputExe, version)

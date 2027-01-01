@@ -44,6 +44,11 @@ Section "Install" SecInstall
     ; Binaries
     File "target\release\robot_control_rust.exe"
     File "target\release\rust_tools_suite.exe"
+    File "target\release\robot_control_mcp.exe"
+    File "target\release\rust_tools_suite_cli.exe"
+
+    ; Documentation payload and its exact uninstall list are rendered from stage.
+    ; @INSTALL_DOCUMENTATION@
 
     ; Start Menu shortcuts
     CreateDirectory "$SMPROGRAMS\Robot Control Suite"
@@ -78,6 +83,9 @@ Section "Uninstall"
     ; Remove binaries
     Delete "$INSTDIR\robot_control_rust.exe"
     Delete "$INSTDIR\rust_tools_suite.exe"
+    Delete "$INSTDIR\robot_control_mcp.exe"
+    Delete "$INSTDIR\rust_tools_suite_cli.exe"
+    ; @UNINSTALL_DOCUMENTATION@
     Delete "$INSTDIR\uninstall.exe"
     RMDir "$INSTDIR"
 

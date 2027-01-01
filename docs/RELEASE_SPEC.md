@@ -27,8 +27,10 @@
 
 | 工件类型 | 命名格式 | 说明 |
 |----------|----------|------|
-| **NSIS 安装包** | `robot_control_suite_{VERSION}_windows_x64-setup.exe` | 带安装向导的安装包 |
+| **Windows 安装包** | `robot_control_suite_{VERSION}_windows_x64-setup.exe` | 优先使用 NSIS；缺少 NSIS 或指定 `--prefer-iexpress` 时使用 IExpress |
 | **便携版 ZIP** | `robot_control_suite_{VERSION}_windows_x64_portable.zip` | 无需安装的便携版本 |
+
+NSIS 提供安装向导和卸载程序，卸载时移除本次安装清单中的文件并保留用户额外添加的文件。IExpress 默认安装到 `%LOCALAPPDATA%\Robot Control Suite`，没有注册卸载程序；验收时检查安装与手动移除，不将手动移除记录为卸载程序验证。解出的 IExpress `install.ps1` 支持 `-InstallDir <目录> -NoLaunch`，可在隔离目录验证安装而不启动 GUI。
 
 ### 2.2 Linux 工件
 
@@ -40,13 +42,15 @@
 
 | 工件类型 | 命名格式 | 说明 |
 |----------|----------|------|
-| **通用压缩包** | `robot_control_suite_{VERSION}_macos_universal.tar.gz` | 两个程序均经 `lipo -verify_arch arm64 x86_64` 检查，支持 Apple silicon 与 Intel |
+| **通用压缩包** | `robot_control_suite_{VERSION}_macos_universal.tar.gz` | 三个程序均经 `lipo -verify_arch arm64 x86_64` 检查，包含 Apple silicon 与 Intel 架构 |
 
 ### 2.4 校验文件
 
 | 工件类型 | 命名格式 | 说明 |
 |----------|----------|------|
 | **SHA256 校验** | `checksums-sha256.txt` | 包含所有工件的 SHA256 校验和 |
+
+Windows 的安装包与便携包均包含四个程序：`robot_control_rust.exe`、GUI 入口 `rust_tools_suite.exe`、CLI 入口 `rust_tools_suite_cli.exe` 和 `robot_control_mcp.exe`。Linux 与 macOS 包含 `robot_control_rust`、启用 CLI 的 `rust_tools_suite` 和 `robot_control_mcp` 三个程序。所有平台均包含离线帮助；Linux 程序安装到 `/usr/bin/`，帮助安装到 `/usr/share/rust-tools-suite/`；Windows 与 macOS 的帮助放在程序同级。
 
 ---
 
@@ -78,13 +82,19 @@ checksums-sha256.txt
 | 依赖策略 | `cargo deny check` | 0 errors |
 | Release Notes | `rusktask release-notes validate --file <path> --mode release` | 内容有效且已勾选 preflight |
 
-### 4.2 发布后验证
+### 4.2 产物验证
+
+预演先执行包内容与不接硬件的接口检查；正式发布后再核对上传工件。
 
 | 检查项 | 说明 |
 |--------|------|
 | 工件完整性 | 所有预期工件均已上传 |
 | 校验和验证 | SHA256 与 checksums-sha256.txt 匹配 |
-| 安装包运行 | Windows installer 可正常安装/卸载 |
+| 包内内容 | Windows 四个程序、Linux/macOS 三个程序，以及各平台的 `help_index.html`、`docs/book/index.html` 完整 |
+| 接口运行 | CLI 与 MCP 冒烟检查通过，不连接真实硬件 |
+| Windows 安装包 | NSIS 安装和卸载通过，用户额外文件保留；IExpress 单独记录安装和手动移除结果 |
+| Linux 安装包 | DEB 声明运行时依赖，安装、接口运行和卸载通过 |
+| macOS 归档 | 三个程序双架构检查通过，并在 runner 本机架构运行接口冒烟检查 |
 
 ---
 
@@ -119,7 +129,7 @@ git merge-base --is-ancestor HEAD origin/develop
 gh workflow run release.yml --ref develop -f tag_name=v0.3.1 -f rehearsal=true
 ```
 
-预演可在创建标签前运行。验收时核对提交 SHA、三个平台的构建结果和 `verify-artifacts` 的四项工件及校验和，并确认 `publish-release` 和 `publish-draft-on-failure` 均已跳过。
+预演可在创建标签前运行。验收时核对提交 SHA、离线帮助、三个平台的构建与产物检查，以及 `verify-artifacts` 的四项工件及校验和，并确认 `publish-release` 和 `publish-draft-on-failure` 均已跳过。预演不创建标签、正式 Release 或失败草稿。
 
 正式发布时，给已验收的提交创建版本标签并单独推送该标签。手动重跑正式发布时指定已有标签，`rehearsal` 默认为 `false`。
 
@@ -136,7 +146,7 @@ gh workflow run release.yml --ref develop -f tag_name=v0.3.1 -f rehearsal=true
 
 ### macOS
 
-- [ ] `robot_control_suite_{VERSION}_macos_universal.tar.gz` 存在，两个程序均包含 arm64 和 x86_64 架构
+- [ ] `robot_control_suite_{VERSION}_macos_universal.tar.gz` 存在，三个程序均包含 arm64 和 x86_64 架构
 
 ### 校验
 - [ ] `checksums-sha256.txt` 存在
@@ -167,4 +177,4 @@ gh workflow run release.yml --ref develop -f tag_name=v0.3.1 -f rehearsal=true
 
 ---
 
-*本文档由 Robot Control Suite 团队维护，最后更新于 2026-12-31。*
+*本文档由 Robot Control Suite 团队维护，最后更新于 2027-01-01。*

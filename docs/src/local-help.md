@@ -5,8 +5,8 @@
 ## 它负责什么
 
 - 在 `robot_control_rust` 和 `rust_tools_suite` 的完整编辑器中，点击“文档 / Documentation”会优先打开本地帮助页。
-- 本地 Windows 便携 ZIP 与 IExpress 安装包默认提供 `help_index.html` 和 `docs/`。完整手册的首页为 `docs/book/index.html`。
-- NSIS 安装包只安装两个应用及其快捷方式和卸载程序。GitHub 预演和发布对两种 Windows 包都使用 `--skip-docs`，应用可回退至在线文档。
+- Windows 便携 ZIP、NSIS 与 IExpress 安装包默认提供 `help_index.html` 和 `docs/`。macOS 归档将帮助放在程序同级；Linux DEB 将帮助安装到 `/usr/share/rust-tools-suite/`。完整手册的首页为 `docs/book/index.html`。
+- GitHub 预演和发布先生成同一份离线帮助，再分发到三个平台的发布包。Windows 本地打包可用 `--docs-root` 复用已有帮助目录；显式使用 `--skip-docs` 时才省略帮助，这两个参数不能同时使用。
 
 ## 它不负责什么
 

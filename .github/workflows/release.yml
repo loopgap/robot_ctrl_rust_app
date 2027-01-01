@@ -37,11 +37,40 @@ jobs:
       tag_name: ${{ inputs.tag_name || github.ref_name }}
       rehearsal: ${{ inputs.rehearsal || false }}
 
+  build-docs:
+    name: Build offline help
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: call-validate
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.call-validate.outputs.commit }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: scripts/go/rusktask/go.mod
+          cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the shared help bundle
+        run: |
+          set -euo pipefail
+          cargo install mdbook --locked --version 0.5.2
+          go -C scripts/go/rusktask run . docs-bundle --output-root release_artifacts/docs-bundle
+          python3 scripts/release_smoke.py --self-test
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release-docs
+          path: |
+            release_artifacts/docs-bundle/help_index.html
+            release_artifacts/docs-bundle/docs
+          if-no-files-found: error
+
   build-windows:
     name: Build Windows
     runs-on: windows-latest
     timeout-minutes: 45
-    needs: call-validate
+    needs: [call-validate, build-docs]
     permissions:
       contents: read
     steps:
@@ -57,21 +86,33 @@ jobs:
         shell: pwsh
         run: choco install nsis -y --no-progress
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v5
+        with:
+          name: release-docs
+          path: release-docs
       - name: Build release binaries
         shell: pwsh
-        run: cargo build --locked --release --workspace
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked --release --workspace
+          if ($LASTEXITCODE -ne 0) { throw "Workspace build failed: $LASTEXITCODE" }
+          cargo build --locked --release -p rust_tools_suite --no-default-features --features cli --target-dir target/cli-release
+          if ($LASTEXITCODE -ne 0) { throw "CLI build failed: $LASTEXITCODE" }
+          Copy-Item -LiteralPath target/cli-release/release/rust_tools_suite.exe -Destination target/release/rust_tools_suite_cli.exe
       - name: Test Windows packaging and release helpers
         run: go -C scripts/go/rusktask test ./...
       - name: Package Windows installer
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $version = "$env:VERSION_TAG" -replace '^v', ''
           if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') {
             Write-Error "Invalid version format: $version"
             exit 1
           }
           Push-Location scripts/go/rusktask
-          go run . package-windows-installer --version $version --skip-build --skip-docs
+          go run . package-windows-installer --version $version --skip-build --docs-root "$env:GITHUB_WORKSPACE/release-docs"
+          if ($LASTEXITCODE -ne 0) { throw "Installer packaging failed: $LASTEXITCODE" }
           Pop-Location
       - name: Upload Windows installer
         uses: actions/upload-artifact@v5
@@ -82,13 +123,15 @@ jobs:
       - name: Package Windows portable ZIP
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $version = "$env:VERSION_TAG" -replace '^v', ''
           if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') {
             Write-Error "Invalid version format: $version"
             exit 1
           }
           Push-Location scripts/go/rusktask
-          go run . package-windows-assets --version $version --output-dir release_artifacts --skip-build --skip-docs
+          go run . package-windows-assets --version $version --output-dir release_artifacts --skip-build --docs-root "$env:GITHUB_WORKSPACE/release-docs"
+          if ($LASTEXITCODE -ne 0) { throw "Portable packaging failed: $LASTEXITCODE" }
           Pop-Location
       - name: Upload Windows portable
         uses: actions/upload-artifact@v5
@@ -96,12 +139,66 @@ jobs:
           name: windows-portable
           path: release_artifacts/robot_control_suite_*_windows_x64_portable.zip
           if-no-files-found: error
+      - name: Verify Windows portable and installed contents
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $portableDir = Join-Path $env:RUNNER_TEMP 'robot-control-portable'
+          Expand-Archive -LiteralPath (Get-Item release_artifacts/robot_control_suite_*_windows_x64_portable.zip).FullName -DestinationPath $portableDir
+          $version = $env:VERSION_TAG -replace '^v', ''
+          python scripts/release_smoke.py --bundle $portableDir --version $version
+          if ($LASTEXITCODE -ne 0) { throw 'Portable process smoke failed' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Robot Control Rehearsal'
+          $setup = (Get-Item release_artifacts/windows-x64/installer/robot_control_suite_*_windows_x64-setup.exe).FullName
+          $installer = Start-Process -FilePath $setup -ArgumentList @('/S', "/D=$installDir") -WindowStyle Hidden -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Installer failed: $($installer.ExitCode)" }
+          if (!(Test-Path -LiteralPath (Join-Path $installDir 'uninstall.exe'))) { throw 'NSIS uninstaller missing' }
+          foreach ($binary in @('robot_control_rust.exe', 'rust_tools_suite.exe', 'rust_tools_suite_cli.exe', 'robot_control_mcp.exe')) {
+            $builtHash = (Get-FileHash -LiteralPath (Join-Path 'target/release' $binary) -Algorithm SHA256).Hash
+            foreach ($directory in @($portableDir, $installDir)) {
+              if ((Get-FileHash -LiteralPath (Join-Path $directory $binary) -Algorithm SHA256).Hash -ne $builtHash) { throw "Packaged binary mismatch: $binary" }
+            }
+          }
+          python scripts/release_smoke.py --bundle $installDir --version $version
+          if ($LASTEXITCODE -ne 0) { throw 'Installed process smoke failed' }
+          $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
+          $uninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\RobotControlSuite'
+          $installedKey = $registry.OpenSubKey($uninstallKey)
+          if (!$installedKey -or $installedKey.GetValue('DisplayVersion') -ne $version) { throw 'Installed version mismatch' }
+          $installedKey.Dispose()
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Robot Control Suite'
+          foreach ($shortcut in @('Robot Control.lnk', 'Tools Suite.lnk', 'Uninstall.lnk')) {
+            if (!(Test-Path -LiteralPath (Join-Path $menu $shortcut))) { throw "Missing shortcut: $shortcut" }
+          }
+          $owned = @(Get-ChildItem -LiteralPath $installDir -Recurse -File | Where-Object Name -ne 'uninstall.exe' | Select-Object -ExpandProperty FullName)
+          Set-Content -LiteralPath (Join-Path $installDir 'user-sentinel.txt') -Value 'preserve'
+          Set-Content -LiteralPath (Join-Path $installDir 'docs/user-sentinel.txt') -Value 'preserve'
+          $uninstallerPath = Join-Path $installDir 'uninstall.exe'
+          $uninstaller = Start-Process -FilePath $uninstallerPath -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+          if ($uninstaller.ExitCode -ne 0) { throw "Uninstall failed: $($uninstaller.ExitCode)" }
+          for ($attempt = 0; $attempt -lt 40; $attempt++) {
+            $remainingKey = $registry.OpenSubKey($uninstallKey)
+            $hasKey = $null -ne $remainingKey
+            if ($remainingKey) { $remainingKey.Dispose() }
+            $remainingFiles = @($owned + $uninstallerPath | Where-Object { Test-Path -LiteralPath $_ })
+            if (!$hasKey -and !(Test-Path -LiteralPath $menu) -and $remainingFiles.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 250
+          }
+          if (Test-Path -LiteralPath $uninstallerPath) { throw 'Uninstaller remained after timeout' }
+          foreach ($path in $owned) {
+            if (Test-Path -LiteralPath $path) { throw "Installed file remained: $path" }
+          }
+          foreach ($path in @('user-sentinel.txt', 'docs/user-sentinel.txt')) {
+            if (!(Test-Path -LiteralPath (Join-Path $installDir $path))) { throw "User file removed: $path" }
+          }
+          if ($hasKey -or (Test-Path -LiteralPath $menu)) { throw 'Uninstall metadata remained' }
+          $registry.Dispose()
 
   build-linux:
     name: Build Linux
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: call-validate
+    needs: [call-validate, build-docs]
     permissions:
       contents: read
     steps:
@@ -112,10 +209,14 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libudev-dev pkg-config libgtk-3-dev
+          sudo apt-get install -y libudev-dev pkg-config libgtk-3-dev dpkg-dev
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v5
+        with:
+          name: release-docs
+          path: release-docs
       - name: Build release binaries
-        run: cargo build --locked --release --workspace
+        run: cargo build --locked --release --workspace --features rust_tools_suite/cli
       - name: Create Debian package
         shell: bash
         run: |
@@ -126,10 +227,21 @@ jobs:
             exit 1
           fi
           pkg_dir="dist/debian"
-          mkdir -p "$pkg_dir/usr/local/bin"
-          mkdir -p "$pkg_dir/usr/local/share/applications"
-          cp target/release/robot_control_rust "$pkg_dir/usr/local/bin/"
-          cp target/release/rust_tools_suite "$pkg_dir/usr/local/bin/"
+          mkdir -p "$pkg_dir/usr/bin" "$pkg_dir/usr/share/rust-tools-suite" "$pkg_dir/debian"
+          for binary in robot_control_rust rust_tools_suite robot_control_mcp; do
+            cp "target/release/$binary" "$pkg_dir/usr/bin/"
+            ldd "$pkg_dir/usr/bin/$binary" | tee "dist/$binary-ldd.txt"
+            if grep -q 'not found' "dist/$binary-ldd.txt"; then exit 1; fi
+          done
+          cp -R release-docs/. "$pkg_dir/usr/share/rust-tools-suite/"
+          printf '%s\n' 'Source: robot-control-suite' 'Section: utils' 'Priority: optional' \
+            'Maintainer: loopgap <noreply@github.com>' '' 'Package: robot-control-suite' \
+            'Architecture: amd64' 'Description: Robot Control and Tools Suite' > "$pkg_dir/debian/control"
+          dependencies=$(cd "$pkg_dir" && dpkg-shlibdeps -O -eusr/bin/robot_control_rust -eusr/bin/rust_tools_suite -eusr/bin/robot_control_mcp)
+          dependencies="${dependencies#shlibs:Depends=}"
+          test -n "$dependencies"
+          rm "$pkg_dir/debian/control"
+          rmdir "$pkg_dir/debian"
           mkdir -p "$pkg_dir/DEBIAN"
           printf '%s\n' \
             "Package: robot-control-suite" \
@@ -137,10 +249,27 @@ jobs:
             "Section: utils" \
             "Priority: optional" \
             "Architecture: amd64" \
+            "Depends: $dependencies" \
             "Maintainer: loopgap <noreply@github.com>" \
             "Description: Robot Control and Tools Suite" \
             > "$pkg_dir/DEBIAN/control"
           dpkg-deb --build "$pkg_dir" "dist/robot_control_suite_${version}_amd64.deb"
+      - name: Verify Debian installation and processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${VERSION_TAG#v}"
+          package="dist/robot_control_suite_${version}_amd64.deb"
+          test "$(dpkg-deb --field "$package" Architecture)" = amd64
+          test "$(dpkg-deb --field "$package" Version)" = "$version"
+          test -n "$(dpkg-deb --field "$package" Depends)"
+          sudo dpkg --install "$package"
+          for binary in robot_control_rust rust_tools_suite robot_control_mcp; do cmp "target/release/$binary" "/usr/bin/$binary"; done
+          python3 scripts/release_smoke.py --bundle /usr/bin --help-root /usr/share/rust-tools-suite --version "$version"
+          sudo dpkg --remove robot-control-suite
+          for binary in robot_control_rust rust_tools_suite robot_control_mcp; do test ! -e "/usr/bin/$binary"; done
+          test ! -e /usr/share/rust-tools-suite/help_index.html
+          test ! -e /usr/share/rust-tools-suite/docs/book/index.html
       - name: Upload Linux package
         uses: actions/upload-artifact@v5
         with:
@@ -152,7 +281,7 @@ jobs:
     name: Build macOS
     runs-on: macos-latest
     timeout-minutes: 30
-    needs: call-validate
+    needs: [call-validate, build-docs]
     permissions:
       contents: read
     steps:
@@ -163,8 +292,12 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v5
+        with:
+          name: release-docs
+          path: release-docs
       - name: Build release binaries
-        run: cargo build --locked --release --workspace --target aarch64-apple-darwin --target x86_64-apple-darwin
+        run: cargo build --locked --release --workspace --features rust_tools_suite/cli --target aarch64-apple-darwin --target x86_64-apple-darwin
       - name: Package macOS archives
         shell: bash
         run: |
@@ -176,19 +309,58 @@ jobs:
           fi
           staging="staging/macos"
           mkdir -p "$staging"
-          for binary in robot_control_rust rust_tools_suite; do
+          for binary in robot_control_rust rust_tools_suite robot_control_mcp; do
             lipo -create "target/aarch64-apple-darwin/release/$binary" \
               "target/x86_64-apple-darwin/release/$binary" -output "$staging/$binary"
             lipo "$staging/$binary" -verify_arch arm64 x86_64
           done
+          cp -R release-docs/. "$staging/"
           cd staging
           tar czf "robot_control_suite_${version}_macos_universal.tar.gz" -C macos .
+      - name: Verify the macOS archive and native processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          unpacked="$RUNNER_TEMP/robot-control-macos"
+          mkdir -p "$unpacked"
+          tar xzf staging/robot_control_suite_*_macos_universal.tar.gz -C "$unpacked"
+          for binary in robot_control_rust rust_tools_suite robot_control_mcp; do
+            lipo "$unpacked/$binary" -verify_arch arm64 x86_64
+            cmp "staging/macos/$binary" "$unpacked/$binary"
+          done
+          python3 scripts/release_smoke.py --bundle "$unpacked" --version "${VERSION_TAG#v}"
       - name: Upload macOS package
         uses: actions/upload-artifact@v5
         with:
           name: macos-package
           path: staging/*.tar.gz
           if-no-files-found: error
+
+  verify-macos-intel:
+    name: Verify macOS Intel
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    needs: [call-validate, build-macos]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.call-validate.outputs.commit }}
+      - uses: actions/download-artifact@v5
+        with:
+          name: macos-package
+          path: macos-package
+      - name: Verify the native Intel package processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          unpacked="$RUNNER_TEMP/robot-control-macos-intel"
+          mkdir -p "$unpacked"
+          tar xzf macos-package/robot_control_suite_*_macos_universal.tar.gz -C "$unpacked"
+          for binary in robot_control_rust rust_tools_suite robot_control_mcp; do
+            lipo "$unpacked/$binary" -verify_arch arm64 x86_64
+          done
+          python3 scripts/release_smoke.py --bundle "$unpacked" --version "${VERSION_TAG#v}"
 
   verify-artifacts:
     name: Verify release notes and artifacts
@@ -199,6 +371,7 @@ jobs:
       - build-windows
       - build-linux
       - build-macos
+      - verify-macos-intel
     steps:
       - uses: actions/checkout@v5
         with:
