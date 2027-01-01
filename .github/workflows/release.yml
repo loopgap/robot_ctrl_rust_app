@@ -253,7 +253,7 @@ jobs:
             "Maintainer: loopgap <noreply@github.com>" \
             "Description: Robot Control and Tools Suite" \
             > "$pkg_dir/DEBIAN/control"
-          dpkg-deb --build "$pkg_dir" "dist/robot_control_suite_${version}_amd64.deb"
+          dpkg-deb --root-owner-group --build "$pkg_dir" "dist/robot_control_suite_${version}_amd64.deb"
       - name: Verify Debian installation and processes
         shell: bash
         run: |
@@ -263,6 +263,8 @@ jobs:
           test "$(dpkg-deb --field "$package" Architecture)" = amd64
           test "$(dpkg-deb --field "$package" Version)" = "$version"
           test -n "$(dpkg-deb --field "$package" Depends)"
+          dpkg-deb --fsys-tarfile "$package" | tar --numeric-owner --list --verbose --file=- | \
+            awk '$2 != "0/0" { print "Invalid Debian ownership: " $0; failed = 1 } END { exit failed }'
           sudo dpkg --install "$package"
           for binary in robot_control_rust rust_tools_suite robot_control_mcp; do cmp "target/release/$binary" "/usr/bin/$binary"; done
           python3 scripts/release_smoke.py --bundle /usr/bin --help-root /usr/share/rust-tools-suite --version "$version"

@@ -19,6 +19,7 @@
 - Rust Tools Suite keeps whitespace-only decoder output, sizes full-editor tabs to their labels, and reports startup errors. Both `--doctor` and `doctor` run diagnostics in CLI builds and report whether system logs were checked.
 - Release rehearsal checks the candidate commit, packaged offline help, CLI and MCP entry points, and all four package checksums before tagging. Windows NSIS and Linux DEB packages receive installation and removal smoke checks on their runners. All three macOS executables include Intel and Apple silicon architectures; Apple silicon and Intel runners test the same universal archive. Rehearsal skips both release and failure-draft publication.
 - Windows NSIS packages include offline help and remove only installed files during uninstall, preserving additional user files. IExpress keeps its per-user installation behavior and supports `install.ps1 -NoLaunch` for installation checks without opening the application. Windows packaging retains four numeric version fields for NSIS and the explicit `--skip-docs` option.
+- Linux DEB payloads use root ownership for every file and directory. Rehearsal verifies archive ownership before installing the package.
 
 ## Verification
 
