@@ -11,7 +11,7 @@
 - **仿真实验室**: Rust-native 电机、控制器、传感器、热模型与参数扫描
 - **协议分析工具**: 通信日志/帧记录筛选（TX/RX/INFO）、关键词搜索与 CSV 导出
 - **智能调参**: 神经网络 + LLM API 双重辅助
-- **跨平台 GUI**: 基于 egui 的高性能原生界面
+- **跨平台 GUI**: Windows 默认 GPUI 工作台，支持进入 egui 完整编辑器；Linux、macOS 直接使用完整编辑器
 
 ## 目录结构
 
@@ -152,7 +152,7 @@ cargo test -- --nocapture
 
 ## 相关文档
 
-- [架构设计](../../../robot_control_rust/ARCHITECTURE_AND_USAGE.md) - 内部架构详解
+- [架构设计](https://github.com/loopgap/robot_ctrl_rust_app/blob/develop/robot_control_rust/ARCHITECTURE_AND_USAGE.md) - 内部架构详解
 - [安装指南](../installation.md) - 环境安装
 - [配置参考](../configuration.md) - 应用配置
 - [贡献指南](../contributing.md) - 开发规范

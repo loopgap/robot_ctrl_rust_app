@@ -36,4 +36,4 @@
 - HS256 / RS256 可选验签
 - 文本框或文件导入密钥
 
-更详细的产品内架构说明见 [`rust_tools_suite/ARCHITECTURE_AND_USAGE.md`](../../rust_tools_suite/ARCHITECTURE_AND_USAGE.md)。
+更详细的产品内架构说明见 [`rust_tools_suite/ARCHITECTURE_AND_USAGE.md`](https://github.com/loopgap/robot_ctrl_rust_app/blob/develop/rust_tools_suite/ARCHITECTURE_AND_USAGE.md)。

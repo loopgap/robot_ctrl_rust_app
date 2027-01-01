@@ -85,7 +85,12 @@ impl SimulationLabState {
         let dt_us = parse_finite(&self.dt_us_text, "dt_us")?;
         let speed_ref = parse_finite(&self.speed_ref_text, "speed_ref")?;
         let load_torque = parse_finite(&self.load_torque_text, "load_torque")?;
-        let dt_ns = (dt_us * 1_000.0).round() as u64;
+        let dt_ns = (dt_us * 1_000.0).round();
+        // u64::MAX rounds up to 2^64 as f64.
+        if !dt_ns.is_finite() || dt_ns >= u64::MAX as f64 {
+            return Err("dt_us must resolve to a nanosecond step within u64 range".into());
+        }
+        let dt_ns = dt_ns as u64;
         if dt_ns == 0 {
             return Err("dt_us must resolve to a positive nanosecond step".into());
         }
@@ -324,6 +329,26 @@ mod tests {
         let mut state = SimulationLabState::new();
         state.dt_us_text = "0.0001".into(); // rounds to 0 ns
         assert!(state.sync_config_from_text().is_err());
+    }
+
+    #[test]
+    fn sync_config_rejects_unrepresentable_dt() {
+        let mut state = SimulationLabState::new();
+        let original_dt_ns = state.config.dt_ns;
+        for text in ["1e308", "18446744073709552"] {
+            state.dt_us_text = text.into();
+            let error = state.sync_config_from_text().unwrap_err();
+            assert!(error.to_string().contains("dt_us"), "{text}: {error}");
+            assert_eq!(state.config.dt_ns, original_dt_ns);
+        }
+    }
+
+    #[test]
+    fn sync_config_accepts_dt_just_below_u64_limit() {
+        let mut state = SimulationLabState::new();
+        state.dt_us_text = "18446744073709548".into();
+        state.sync_config_from_text().unwrap();
+        assert_eq!(state.config.dt_ns, 18_446_744_073_709_547_520);
     }
 
     #[test]

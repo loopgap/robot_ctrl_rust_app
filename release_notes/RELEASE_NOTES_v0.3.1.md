@@ -8,7 +8,9 @@
 
 ## Fixes
 
-- Simulation cancellation preserves actual progress, parameter scans report completed points, and background polling receives results after leaving the simulation page. Starting a new task clears previous results and isolates its channels.
+- Simulation cancellation preserves actual progress, parameter scans report completed points, and background polling receives results after leaving the simulation page. Starting a run or scan clears its previous output and isolates its channels.
+- Simulation rejects time steps that overflow the nanosecond representation. Serial telemetry rejects non-finite fields, and position commands reject non-finite values or values that overflow the wire format.
+- Offline help chapter links resolve to the generated index pages. Links to repository files, issues, and discussions use explicit GitHub destinations.
 - Connection fault translations remain available in builds without the GPUI workbench.
 - Emergency stop stays latched when serial telemetry arrives and is cleared only by an explicit restart. Stop commands retain priority when normal queues are full, and CAN simulation uses the shared broadcast encoder.
 - Robot Control waits for a connection result before reporting success. Rescans preserve the active serial target, changing a target cancels its pending retries, and paused reconnects can resume. Cancelling a queued connection signals its I/O worker to stop.

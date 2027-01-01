@@ -400,7 +400,12 @@ impl SerialService {
             let cur = f32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]) as f64;
             let temp =
                 f32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]]) as f64;
-            Some(RobotState::new(pos, vel, cur, temp))
+            if [pos, vel, cur, temp].iter().all(|value| value.is_finite()) {
+                Some(RobotState::new(pos, vel, cur, temp))
+            } else {
+                self.error_count += 1;
+                None
+            }
         } else {
             None
         };
@@ -517,7 +522,11 @@ impl SerialService {
     }
 
     pub fn send_position_control(&mut self, pos: f64) -> Result<()> {
-        let bytes = (pos as f32).to_le_bytes();
+        let pos = pos as f32;
+        if !pos.is_finite() {
+            anyhow::bail!("Position control value must be a finite f32");
+        }
+        let bytes = pos.to_le_bytes();
         let pkt = Self::encode_packet(0x01, &bytes);
         self.send_data(&pkt)
     }
@@ -611,6 +620,81 @@ mod tests {
         service.disconnect();
         assert_eq!(next_write().unwrap(), super::super::emergency_stop_packet());
         assert_eq!(next_write(), None);
+    }
+
+    #[test]
+    fn serial_position_control_rejects_non_finite_wire_values() {
+        let mut service = SerialService::new();
+        let mut next_write = service.connect_for_test();
+        for pos in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            f64::MIN,
+        ] {
+            assert!(service.send_position_control(pos).is_err(), "{pos}");
+            assert_eq!(next_write(), None);
+            assert_eq!(service.bytes_sent, 0);
+        }
+    }
+
+    #[test]
+    fn serial_position_control_accepts_finite_wire_boundaries() {
+        let mut service = SerialService::new();
+        let mut next_write = service.connect_for_test();
+        for pos in [
+            f32::MIN,
+            -f32::MIN_POSITIVE,
+            -f32::from_bits(1),
+            -0.0,
+            0.0,
+            f32::from_bits(1),
+            f32::MIN_POSITIVE,
+            f32::MAX,
+        ] {
+            service.send_position_control(f64::from(pos)).unwrap();
+            assert_eq!(
+                next_write().unwrap(),
+                SerialService::encode_packet(0x01, &pos.to_le_bytes())
+            );
+            assert_eq!(next_write(), None);
+        }
+    }
+
+    #[test]
+    fn serial_telemetry_rejects_non_finite_fields_and_recovers() {
+        let valid_values = [1.0_f32, 2.0, 3.0, 4.0];
+        let valid_payload: Vec<u8> = valid_values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let valid_packet = SerialService::encode_packet(0x01, &valid_payload);
+        for field in 0..valid_values.len() {
+            for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut service = SerialService::new();
+                let mut values = valid_values;
+                values[field] = invalid;
+                let payload: Vec<u8> = values
+                    .iter()
+                    .flat_map(|value| value.to_le_bytes())
+                    .collect();
+                let invalid_packet = SerialService::encode_packet(0x01, &payload);
+                service.push_rx_data(&invalid_packet);
+                service.push_rx_data(&valid_packet);
+
+                assert!(service.try_parse_state_from_buffer().is_none());
+                assert_eq!(service.error_count, 1);
+                assert_eq!(service.rx_read_pos, invalid_packet.len());
+                let state = service.try_parse_state_from_buffer().unwrap();
+                assert_eq!(state.position, 1.0);
+                assert_eq!(state.velocity, 2.0);
+                assert_eq!(state.current, 3.0);
+                assert_eq!(state.temperature, 4.0);
+                assert!(service.try_parse_state_from_buffer().is_none());
+                assert_eq!(service.error_count, 1);
+            }
+        }
     }
 
     #[test]

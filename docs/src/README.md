@@ -17,7 +17,7 @@ Rust Serial 工作区是一个统一的、**极致性能与高度智能化**的 
 
 ### 🚀 极致性能 UI
 
-使用纯原生的 `egui` (即时模式渲染硬件加速)，提供高性能桌面交互体验并减少内存占用。
+Windows 默认打开 GPUI 工作台，可进入基于 `egui` 的完整编辑器；Linux、macOS 及未启用 `gpui` 特性的构建直接打开完整编辑器。
 
 ### 🔧 多协议支持
 
@@ -69,8 +69,8 @@ rust_serial/
 
 - [快速入门](getting-started.md) - 环境准备与首次运行
 - [本地帮助页说明](local-help.md) - 解释 `docs/help/index.html`、程序帮助菜单和 mdBook 的关系
-- [机器人主控](robot-control/README.md) - 主应用完整功能指南
-- [工具套件](micro-tools/README.md) - `rust_tools_suite` 使用手册
+- [机器人主控](robot-control/index.html) - 主应用完整功能指南
+- [工具套件](micro-tools/index.html) - `rust_tools_suite` 使用手册
 - [工具套件架构](tools-suite-architecture.md) - 聚合目录结构与设计说明
 - [开发与工作流](workflow.md) - Git 工作流与自动化
 - [智能排障](troubleshooting.md) - 常见问题与解决方案
@@ -83,7 +83,7 @@ rust_serial/
 |--------|----------|----------|
 | **CI** | PR / push 到 main/develop | 格式检查、Clippy、测试、文档阻断 |
 | **Security Audit** | 每周一 / 依赖变更 | cargo-audit 与 cargo-deny 门禁 |
-| **Release** | push tag v* | 自动发布 `robot_control_suite_*_windows_x64-setup.exe`、`robot_control_suite_*_windows_x64_portable.zip`、`robot_control_suite_*_amd64.deb`、`checksums-sha256.txt`，并同步本地 release notes 正文 |
+| **Release** | push tag v* / 手动运行 | 构建 Windows 安装包和便携 ZIP、Linux DEB、macOS 双架构归档及 SHA256 清单；预演模式仅构建校验，正式发布同步本地 release notes 正文 |
 
 ## 本地开发
 
@@ -113,4 +113,4 @@ cargo test
 
 ## 许可证
 
-本项目采用 GPL-3.0-only 许可证。详见 [LICENSE](../../LICENSE) 文件。
+本项目采用 GPL-3.0-only 许可证。详见 [LICENSE](https://github.com/loopgap/robot_ctrl_rust_app/blob/develop/LICENSE) 文件。

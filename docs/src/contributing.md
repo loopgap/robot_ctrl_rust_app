@@ -219,8 +219,8 @@ Closes #123
 
 ## 联系方式
 
-- GitHub Issues: [问题追踪](../issues)
-- GitHub Discussions: [讨论区](../discussions)
+- GitHub Issues: [问题追踪](https://github.com/loopgap/robot_ctrl_rust_app/issues)
+- GitHub Discussions: [讨论区](https://github.com/loopgap/robot_ctrl_rust_app/discussions)
 
 ## 感谢贡献
 
@@ -233,5 +233,5 @@ Closes #123
 ## 相关文档
 
 - [开发与工作流](workflow.md) - 项目开发流程
-- [代码规范](../.github/CONTRIBUTING.md) - 详细代码规范
+- [代码规范](https://github.com/loopgap/robot_ctrl_rust_app/blob/develop/CONTRIBUTING.md) - 详细代码规范
 - [智能排障](troubleshooting.md) - 常见问题
