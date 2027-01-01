@@ -58,7 +58,7 @@ jobs:
           cargo install mdbook --locked --version 0.5.2
           go -C scripts/go/rusktask run . docs-bundle --output-root release_artifacts/docs-bundle
           python3 scripts/release_smoke.py --self-test
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: release-docs
           path: |
@@ -86,7 +86,7 @@ jobs:
         shell: pwsh
         run: choco install nsis -y --no-progress
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: release-docs
           path: release-docs
@@ -115,7 +115,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Installer packaging failed: $LASTEXITCODE" }
           Pop-Location
       - name: Upload Windows installer
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: windows-installer
           path: release_artifacts/windows-x64/installer/robot_control_suite_*_windows_x64-setup.exe
@@ -134,7 +134,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Portable packaging failed: $LASTEXITCODE" }
           Pop-Location
       - name: Upload Windows portable
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: windows-portable
           path: release_artifacts/robot_control_suite_*_windows_x64_portable.zip
@@ -211,7 +211,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libudev-dev pkg-config libgtk-3-dev dpkg-dev
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: release-docs
           path: release-docs
@@ -271,7 +271,7 @@ jobs:
           test ! -e /usr/share/rust-tools-suite/help_index.html
           test ! -e /usr/share/rust-tools-suite/docs/book/index.html
       - name: Upload Linux package
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: linux-package
           path: dist/*_amd64.deb
@@ -292,7 +292,7 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: release-docs
           path: release-docs
@@ -330,7 +330,7 @@ jobs:
           done
           python3 scripts/release_smoke.py --bundle "$unpacked" --version "${VERSION_TAG#v}"
       - name: Upload macOS package
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: macos-package
           path: staging/*.tar.gz
@@ -345,7 +345,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.call-validate.outputs.commit }}
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: macos-package
           path: macos-package
@@ -392,7 +392,7 @@ jobs:
           ./scripts/ubuntu/task.sh release-notes-validate \
             RELEASE_NOTES_FILE="$notes_file" \
             RELEASE_NOTES_MODE="release"
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           path: artifacts
       - name: Validate artifacts and create checksums
@@ -417,7 +417,7 @@ jobs:
           sha256sum ./* > checksums-sha256.txt
           sha256sum --check checksums-sha256.txt
           echo "[OK] All artifacts validated, checksums created"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: release-checksums
           path: release_files/checksums-sha256.txt
@@ -435,7 +435,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.call-validate.outputs.commit }}
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           path: release_files
           merge-multiple: true

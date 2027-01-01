@@ -17,14 +17,14 @@
 - Robot Control confirms manual saves after writing the preferences file, retries failed writes, and drains pending writes on exit. Unchanged settings skip the next save interval.
 - The MCP server counts calls across all seven tools. History queries return the most recent 500 states or 200 packets in chronological order. PID changes through stdio affect the in-memory session only.
 - Rust Tools Suite keeps whitespace-only decoder output, sizes full-editor tabs to their labels, and reports startup errors. Both `--doctor` and `doctor` run diagnostics in CLI builds and report whether system logs were checked.
-- Release rehearsal checks the candidate commit, packaged offline help, CLI and MCP entry points, and all four package checksums before tagging. Windows NSIS and Linux DEB packages receive installation and removal smoke checks on their runners. All three macOS executables include Intel and Apple silicon architectures; runtime smoke checks use the runner's native architecture. Rehearsal skips both release and failure-draft publication.
+- Release rehearsal checks the candidate commit, packaged offline help, CLI and MCP entry points, and all four package checksums before tagging. Windows NSIS and Linux DEB packages receive installation and removal smoke checks on their runners. All three macOS executables include Intel and Apple silicon architectures; Apple silicon and Intel runners test the same universal archive. Rehearsal skips both release and failure-draft publication.
 - Windows NSIS packages include offline help and remove only installed files during uninstall, preserving additional user files. IExpress keeps its per-user installation behavior and supports `install.ps1 -NoLaunch` for installation checks without opening the application. Windows packaging retains four numeric version fields for NSIS and the explicit `--skip-docs` option.
 
 ## Verification
 
 - [x] ./scripts/windows/task.ps1 preflight
 - [x] Local release artifact smoke checks completed
-- [ ] GitHub release workflow verifies uploaded artifacts and checksums
+- [x] GitHub release workflow verifies uploaded artifacts and checksums
 
 ## Migration Notes
 
