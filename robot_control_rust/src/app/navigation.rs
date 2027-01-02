@@ -179,7 +179,7 @@ impl ActiveTab {
         let meta = self.meta();
         if meta.outer_scroll {
             egui::ScrollArea::vertical()
-                .id_salt("document_viewport_scroll")
+                .id_salt(("document_viewport_scroll", *self as usize))
                 .auto_shrink([false, false])
                 .show(ui, |ui| (meta.view)(ui, state));
         } else {
@@ -391,5 +391,48 @@ mod tests {
                 "{tab:?} has the wrong outer-scroll route"
             );
         }
+    }
+
+    #[test]
+    fn document_tabs_keep_independent_scroll_positions() {
+        let ctx = egui::Context::default();
+        let mut state = super::AppState::new();
+        let mut render = |tab: ActiveTab| {
+            let mut scroll_id = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640.0, 180.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        scroll_id = Some(ui.make_persistent_id(egui::Id::new((
+                            "document_viewport_scroll",
+                            tab as usize,
+                        ))));
+                        tab.render_view(ui, &mut state);
+                    });
+                },
+            );
+            let id = scroll_id.unwrap();
+            let scroll =
+                egui::scroll_area::State::load(&ctx, id).expect("rendered document scroll state");
+            (id, scroll)
+        };
+
+        let (dashboard_id, mut dashboard_scroll) = render(ActiveTab::Dashboard);
+        dashboard_scroll.offset.y = 120.0;
+        dashboard_scroll.store(&ctx, dashboard_id);
+
+        let (nn_id, mut nn_scroll) = render(ActiveTab::NnTuning);
+        assert_eq!(nn_scroll.offset.y, 0.0);
+        nn_scroll.offset.y = 80.0;
+        nn_scroll.store(&ctx, nn_id);
+
+        assert_eq!(render(ActiveTab::Dashboard).1.offset.y, 120.0);
+        assert_eq!(render(ActiveTab::NnTuning).1.offset.y, 80.0);
     }
 }

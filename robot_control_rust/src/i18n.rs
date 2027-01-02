@@ -590,11 +590,6 @@ impl Tr {
     tr!(api_key_label, "API Key:", "API 密钥:");
     tr!(llm_suggest_btn, "LLM Suggest", "LLM 建议");
     tr!(
-        apply_llm_suggestion,
-        "Apply LLM Suggestion",
-        "应用 LLM 建议"
-    );
-    tr!(
         llm_loading_text,
         "LLM request in progress...",
         "LLM 请求中..."
@@ -908,7 +903,6 @@ mod tests {
             (Tr::model_label, "model"),
             (Tr::api_key_label, "api_key"),
             (Tr::llm_suggest_btn, "llm_suggest"),
-            (Tr::apply_llm_suggestion, "apply_llm"),
             (Tr::llm_loading_text, "llm_loading"),
             (Tr::llm_analysis_label, "llm_analysis"),
         ];

@@ -237,9 +237,150 @@ fn extract_json(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::thread;
+    use std::time::Instant;
+
+    fn mock_provider(
+        status: &'static str,
+        body: String,
+    ) -> (LlmService, thread::JoinHandle<serde_json::Value>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "No local LLM request received");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("Local LLM server failed: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let request = {
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line.trim_end(), "POST /v1/chat/completions HTTP/1.1");
+                let mut headers = std::collections::HashMap::new();
+                loop {
+                    line.clear();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let (name, value) = line.trim_end().split_once(':').unwrap();
+                    headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+                }
+                assert_eq!(headers["authorization"], "Bearer local-test-key");
+                assert!(headers["content-type"].starts_with("application/json"));
+                let length: usize = headers["content-length"].parse().unwrap();
+                assert!((1..=16_384).contains(&length));
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                serde_json::from_slice(&bytes).unwrap()
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            request
+        });
+        let mut service = LlmService::new_with_timeouts(
+            format!("http://{address}/v1/chat/completions"),
+            "local-test-key".into(),
+            "local-test-model".into(),
+            Duration::from_secs(3),
+            Duration::from_secs(3),
+            Duration::from_secs(3),
+        );
+        // Keep localhost tests independent of developer proxy settings.
+        service.agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(3)))
+            .build()
+            .into();
+        (service, server)
+    }
+
+    #[test]
+    fn test_suggest_successful_http_roundtrip() {
+        let response = serde_json::json!({
+            "choices": [{"message": {
+                "content": "```json\n{\"kp\":2.5,\"ki\":0.3,\"kd\":0.04,\"reasoning\":\"Reduce steady-state error\"}\n```"
+            }}]
+        });
+        let (service, server) = mock_provider("200 OK", response.to_string());
+        let current = PidParams {
+            kp: 1.0,
+            ki: 0.1,
+            kd: 0.01,
+            setpoint: 50.0,
+        };
+        let result = service.suggest_pid_params(&current, &[1.0, 0.5, -0.2]);
+        let request = server.join().unwrap();
+        let suggested = result.unwrap();
+        assert_eq!(request["model"], "local-test-model");
+        assert_eq!(request["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(request["messages"][0]["role"], "system");
+        assert_eq!(request["messages"][1]["role"], "user");
+        let prompt = request["messages"][1]["content"].as_str().unwrap();
+        assert!(prompt.contains("Kp = 1.000000"));
+        assert!(prompt.contains("Setpoint = 50.0000"));
+        assert!(prompt.contains("3 data points"));
+        assert_eq!(suggested.kp, 2.5);
+        assert_eq!(suggested.ki, 0.3);
+        assert_eq!(suggested.kd, 0.04);
+        assert_eq!(suggested.reasoning, "Reduce steady-state error");
+    }
+
+    #[test]
+    fn test_suggest_rejects_invalid_http_responses() {
+        let invalid_gain = serde_json::json!({
+            "choices": [{"message": {
+                "content": r#"{"kp":-1.0,"ki":0.1,"kd":0.01}"#
+            }}]
+        });
+        for (status, body, expected_error) in [
+            ("201 Created", "{}".to_owned(), "API returned status 201"),
+            (
+                "429 Too Many Requests",
+                r#"{"error":"rate limited"}"#.to_owned(),
+                "HTTP error",
+            ),
+            ("200 OK", "not JSON".to_owned(), "JSON parse error"),
+            (
+                "200 OK",
+                r#"{"choices":[]}"#.to_owned(),
+                "No content in response",
+            ),
+            ("200 OK", invalid_gain.to_string(), "invalid kp"),
+        ] {
+            let (service, server) = mock_provider(status, body);
+            let current = PidParams {
+                kp: 1.0,
+                ki: 0.1,
+                kd: 0.01,
+                setpoint: 50.0,
+            };
+            let result = service.suggest_pid_params(&current, &[1.0; 10]);
+            server.join().unwrap();
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(expected_error), "{error}");
+        }
+    }
 
     #[test]
     fn test_llm_service_new() {

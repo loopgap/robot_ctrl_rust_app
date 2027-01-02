@@ -560,11 +560,13 @@ pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, subtitle: &str, theme: 
     let sp = SpacingTokens::standard();
     let tokens = FontTokens::default_tokens();
     ui.vertical_centered(|ui| {
-        ui.add_space(sp.xxl);
-        ui.label(
-            RichText::new(icon)
-                .size(tokens.hero_value.size)
-                .color(theme.text_muted),
+        ui.add_space(sp.md);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+        draw_icon(
+            ui.painter(),
+            rect,
+            IconKind::from_key(icon),
+            theme.text_muted,
         );
         ui.add_space(sp.sm);
         ui.label(
@@ -579,7 +581,7 @@ pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, subtitle: &str, theme: 
                 .size(tokens.caption.size)
                 .color(theme.text_muted),
         );
-        ui.add_space(sp.xxl);
+        ui.add_space(sp.md);
     });
 }
 
@@ -797,13 +799,13 @@ impl IconKind {
         match key {
             "dashboard" => Self::Dashboard,
             "connections" => Self::Connections,
-            "terminal" => Self::Terminal,
+            "terminal" | "term" => Self::Terminal,
             "packet" => Self::Packet,
             "topology" => Self::Topology,
             "pid" => Self::Pid,
             "nn" => Self::Neural,
-            "viz" => Self::Visualization,
-            "simulation" => Self::Simulation,
+            "viz" | "chart" => Self::Visualization,
+            "simulation" | "sim" => Self::Simulation,
             "modbus" => Self::Modbus,
             "canopen" => Self::Canopen,
             "line" => Self::Line,
@@ -811,7 +813,7 @@ impl IconKind {
             "bar" => Self::Bar,
             "gauge" => Self::Gauge,
             "histogram" => Self::Histogram,
-            "table" => Self::Table,
+            "table" | "export" => Self::Table,
             "differential" => Self::Differential,
             "mecanum" => Self::Mecanum,
             "omni3" => Self::Omni3,
@@ -881,7 +883,12 @@ pub fn page_header_icon(ui: &mut Ui, title: &str, icon: IconKind) {
 pub fn section_title(ui: &mut Ui, text: &str) {
     let sp = SpacingTokens::standard();
     let tokens = FontTokens::default_tokens();
-    ui.label(RichText::new(text).size(tokens.subheading.size).strong());
+    ui.label(
+        RichText::new(text)
+            .size(tokens.subheading.size)
+            .strong()
+            .color(ui.visuals().text_color()),
+    );
     ui.add_space(sp.sm);
 }
 
@@ -890,8 +897,8 @@ pub fn settings_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     egui::Frame::group(ui.style())
         .fill(ui.visuals().faint_bg_color)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(sp.md)
-        .inner_margin(egui::Margin::symmetric(sp.lg as i8 + 2, sp.lg as i8))
+        .corner_radius(sp.sm)
+        .inner_margin(egui::Margin::same(sp.md as i8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add_contents(ui);
@@ -1309,6 +1316,14 @@ mod tests {
             assert_eq!(IconKind::from_key(key).key(), key);
         }
         assert_eq!(IconKind::from_key("missing"), IconKind::Generic);
+        for (alias, icon) in [
+            ("term", IconKind::Terminal),
+            ("sim", IconKind::Simulation),
+            ("chart", IconKind::Visualization),
+            ("export", IconKind::Table),
+        ] {
+            assert_eq!(IconKind::from_key(alias), icon);
+        }
     }
 
     #[test]

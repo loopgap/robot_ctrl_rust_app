@@ -4,7 +4,7 @@ use crate::models::ConnectionStatus;
 use crate::services::ConnectionProvider;
 use crate::views::connections::{connection_button, connection_status, connection_status_label};
 use crate::views::ui_kit::{page_header, section_title, settings_card};
-use egui::{self, Color32, RichText, Ui, Vec2};
+use egui::{self, Color32, RichText, Ui};
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let theme = state.theme.clone();
@@ -38,9 +38,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-            connection_card(
+            connection_indicator(
                 ui,
-                "Serial",
+                if lang == Language::Chinese {
+                    "串口"
+                } else {
+                    "Serial"
+                },
                 connection_status_label(state.conn.serial.status, lang),
                 connection_status_color(state.conn.serial.status),
                 if lang == Language::Chinese {
@@ -50,7 +54,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 },
                 &theme,
             );
-            connection_card(
+            connection_indicator(
                 ui,
                 "TCP",
                 connection_status_label(state.conn.tcp.status, lang),
@@ -62,7 +66,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 },
                 &theme,
             );
-            connection_card(
+            connection_indicator(
                 ui,
                 "UDP",
                 connection_status_label(state.conn.udp.status, lang),
@@ -74,7 +78,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 },
                 &theme,
             );
-            connection_card(
+            connection_indicator(
                 ui,
                 "CAN",
                 if state.conn.can.is_running {
@@ -102,30 +106,29 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         .iter()
         .filter(|&&c| c)
         .count();
-        let health_ratio = connected_count as f32 / 4.0;
-        let health_color = if health_ratio > 0.5 {
+        let health_color = if connected_count > 2 {
             theme.status_ok
-        } else if health_ratio > 0.0 {
+        } else if connected_count > 0 {
             theme.status_warn
         } else {
             theme.disconnected_color
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(Tr::top_health(lang))
                     .size(12.0)
                     .color(theme.text_label),
             );
-            let health_bar = egui::ProgressBar::new(health_ratio)
-                .fill(health_color)
-                .text(format!("{}/4", connected_count));
-            // 2) Tooltip: on_hover_text on health bar
-            ui.add(health_bar)
-                .on_hover_text(if lang == Language::Chinese {
-                    "已连接通道数 / 总通道数"
-                } else {
-                    "Connected channels / Total channels"
-                });
+            ui.label(
+                RichText::new(format!("{}/4", connected_count))
+                    .monospace()
+                    .color(health_color),
+            )
+            .on_hover_text(if lang == Language::Chinese {
+                "已连接通道数 / 总通道数"
+            } else {
+                "Connected channels / Total channels"
+            });
         });
 
         if !active_status.is_connected() {
@@ -167,11 +170,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
 
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
 
     settings_card(ui, |ui| {
-        section_title(ui, Tr::system_check_label(lang));
         let (ok_count, total_count) = state.system_check_summary();
 
         let check_ratio = if total_count > 0 {
@@ -186,46 +186,24 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         } else {
             theme.status_error
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(Tr::system_check_label(lang))
+                    .size(16.0)
+                    .strong(),
+            );
             ui.label(
                 RichText::new(if lang == Language::Chinese {
-                    "自检结果"
+                    format!("{}/{} 通过", ok_count, total_count)
                 } else {
-                    "Check Result"
+                    format!("{}/{} passed", ok_count, total_count)
                 })
-                .size(13.0)
-                .strong()
-                .color(theme.text_label),
+                .color(check_color),
             );
-            let check_bar = egui::ProgressBar::new(check_ratio)
-                .fill(check_color)
-                .text(format!("{}/{}", ok_count, total_count));
-            ui.add(check_bar)
-                .on_hover_text(if lang == Language::Chinese {
-                    "所有自检项的通过率"
-                } else {
-                    "Pass rate of all system checks"
-                });
+            ui.label(
+                RichText::new(format!("v{}", state.build_version)).color(theme.text_secondary),
+            );
         });
-
-        ui.label(
-            RichText::new(if lang == Language::Chinese {
-                format!(
-                    "通过: {}/{}  |  版本: {}",
-                    ok_count, total_count, state.build_version
-                )
-            } else {
-                format!(
-                    "Passed: {}/{}  |  Version: {}",
-                    ok_count, total_count, state.build_version
-                )
-            })
-            .color(if ok_count == total_count {
-                theme.status_ok
-            } else {
-                theme.status_warn
-            }),
-        );
         ui.label(
             RichText::new(state.update_status_summary())
                 .size(12.0)
@@ -285,14 +263,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
 
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
 
     settings_card(ui, |ui| {
         section_title(ui, Tr::system_stats(lang));
+        let two_columns = ui.available_width() >= 620.0;
         egui::Grid::new("stats_grid")
-            .num_columns(2)
-            .spacing([28.0, 8.0])
+            .num_columns(if two_columns { 4 } else { 2 })
+            .spacing([24.0, 6.0])
             .show(ui, |ui| {
                 stat_row_with_tooltip(
                     ui,
@@ -305,7 +282,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     },
                     &theme,
                 );
-                ui.end_row();
+                if !two_columns {
+                    ui.end_row();
+                }
                 stat_row_with_tooltip(
                     ui,
                     Tr::bytes_received(lang),
@@ -329,7 +308,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     },
                     &theme,
                 );
-                ui.end_row();
+                if !two_columns {
+                    ui.end_row();
+                }
                 stat_row_with_tooltip(
                     ui,
                     Tr::log_entries(lang),
@@ -353,7 +334,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     },
                     &theme,
                 );
-                ui.end_row();
+                if !two_columns {
+                    ui.end_row();
+                }
                 stat_row_with_tooltip(
                     ui,
                     Tr::active_channel(lang),
@@ -382,8 +365,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
 
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
 
     settings_card(ui, |ui| {
         section_title(ui, Tr::quick_actions(lang));
@@ -463,10 +444,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 state.refresh_ports();
             }
 
-            let update_text = if state.update_available {
-                "^ Open Available Update"
-            } else {
-                "^ Check Updates"
+            let update_text = match (lang, state.update_available) {
+                (Language::Chinese, true) => "查看可用更新",
+                (Language::Chinese, false) => "检查更新",
+                (_, true) => "Open Available Update",
+                (_, false) => "Check Updates",
             };
             let update_btn = ui
                 .button(RichText::new(update_text).size(14.0))
@@ -487,8 +469,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
 
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
 
     settings_card(ui, |ui| {
         section_title(ui, Tr::robot_state(lang));
@@ -674,8 +654,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
 
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
 
     settings_card(ui, |ui| {
         egui::CollapsingHeader::new(
@@ -806,8 +784,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
 
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
 
     settings_card(ui, |ui| {
         egui::CollapsingHeader::new(RichText::new(Tr::topology_info(lang)).size(17.0).strong())
@@ -851,8 +827,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
 
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
 
     settings_card(ui, |ui| {
         egui::CollapsingHeader::new(
@@ -958,7 +932,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         });
     });
 }
-fn connection_card(
+fn connection_indicator(
     ui: &mut Ui,
     label: &str,
     status: &str,
@@ -966,21 +940,19 @@ fn connection_card(
     tooltip: &str,
     theme: &crate::views::ui_kit::AppTheme,
 ) {
-    let frame = egui::Frame::new()
-        .fill(theme.bg_card)
-        .stroke(egui::Stroke::new(1.0_f32, theme.border))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.set_min_size(Vec2::new(165.0, 0.0));
-            ui.label(RichText::new(label).size(13.0).strong());
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.colored_label(color, "●");
-                ui.label(RichText::new(status).size(12.0).color(color));
-            });
-        });
-    frame.response.on_hover_text(tooltip);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(
+            RichText::new(label)
+                .size(13.0)
+                .strong()
+                .color(theme.text_primary),
+        );
+        ui.colored_label(color, "●");
+        ui.label(RichText::new(status).size(12.0).color(color));
+    })
+    .response
+    .on_hover_text(tooltip);
 }
 
 pub(crate) fn status_color(connected: bool) -> Color32 {

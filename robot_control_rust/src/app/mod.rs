@@ -1749,15 +1749,7 @@ impl AppState {
     // Neural-network tuning
 
     pub fn nn_suggest_params(&mut self) {
-        let errors: Vec<f64> = self.control.state_history.iter().map(|s| s.error).collect();
-        if errors.len() < 10 {
-            return;
-        }
-        let features = NeuralNetwork::extract_features(&errors);
-        let output = self.control.nn.forward(&features);
-        self.control.nn_suggested_kp = output[0] * 5.0;
-        self.control.nn_suggested_ki = output[1] * 2.0;
-        self.control.nn_suggested_kd = output[2] * 1.0;
+        self.control.nn_suggest_params();
     }
 
     pub fn nn_train_step(&mut self) {
@@ -1782,24 +1774,18 @@ impl AppState {
     }
 
     pub fn apply_nn_params(&mut self) {
+        if !self.control.has_nn_suggestion() {
+            self.report_error("No valid PID suggestion is available; generate a suggestion first");
+            return;
+        }
         let kp = self.control.nn_suggested_kp;
         let ki = self.control.nn_suggested_ki;
         let kd = self.control.nn_suggested_kd;
-        if ![kp, ki, kd]
-            .iter()
-            .all(|v| v.is_finite() && (0.0..=1_000_000.0).contains(v))
-        {
-            self.report_error("Refusing non-finite or out-of-range PID suggestion");
-            return;
-        }
-        let pid = self.control.pid_mut();
-        pid.kp = kp;
-        pid.ki = ki;
-        pid.kd = kd;
+        self.control.apply_nn_params();
         self.ui.kp_text = format!("{:.3}", kp);
         self.ui.ki_text = format!("{:.3}", ki);
         self.ui.kd_text = format!("{:.3}", kd);
-        self.status_message = "Applied NN suggested parameters".into();
+        self.status_message = "Applied suggested PID parameters".into();
     }
 
     // Parsed packet data feeds visualization channels
@@ -2132,11 +2118,14 @@ impl AppState {
                 Ok(result) => {
                     self.ui.llm_loading = false;
                     match result {
-                        Ok(suggested) => {
+                        Ok(suggested)
+                            if self.control.set_nn_suggestion(
+                                suggested.kp,
+                                suggested.ki,
+                                suggested.kd,
+                            ) =>
+                        {
                             self.metrics.llm_success += 1;
-                            self.control.nn_suggested_kp = suggested.kp;
-                            self.control.nn_suggested_ki = suggested.ki;
-                            self.control.nn_suggested_kd = suggested.kd;
                             self.ui.llm_last_response = suggested.reasoning.clone();
                             self.status_message = format!(
                                 "LLM suggested: Kp={:.4} Ki={:.4} Kd={:.4}",
@@ -2144,6 +2133,11 @@ impl AppState {
                             );
                             self.add_info_log("LLM suggestion completed");
                             info!(target: "llm", "llm_request_success");
+                        }
+                        Ok(_) => {
+                            self.metrics.llm_failures += 1;
+                            self.ui.llm_last_response = "Error: invalid PID suggestion".into();
+                            self.report_error("LLM returned an invalid PID suggestion");
                         }
                         Err(e) => {
                             self.metrics.llm_failures += 1;
@@ -2235,6 +2229,57 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("{}_{}", name, nanos))
+    }
+
+    #[test]
+    fn pid_suggestions_require_a_successful_result_before_application() {
+        use crate::services::llm_service::SuggestedParams;
+
+        let mut state = AppState::new();
+        state.apply_nn_params();
+        assert_eq!(state.control.pid().kp, 1.0);
+        assert_eq!(state.control.pid().ki, 0.1);
+        assert_eq!(state.control.pid().kd, 0.01);
+        assert!(!state.control.has_nn_suggestion());
+
+        for (result, ready) in [
+            (Err("provider unavailable".to_string()), false),
+            (
+                Ok(SuggestedParams {
+                    kp: f64::NAN,
+                    ki: 0.0,
+                    kd: 0.0,
+                    reasoning: String::new(),
+                }),
+                false,
+            ),
+            (
+                Ok(SuggestedParams {
+                    kp: 0.0,
+                    ki: 0.0,
+                    kd: 0.0,
+                    reasoning: "Valid zero gains".into(),
+                }),
+                true,
+            ),
+            (Err("later request failed".to_string()), true),
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(result).unwrap();
+            state.external.llm_result_rx = Some(rx);
+            state.ui.llm_loading = true;
+            state.last_background_tick_instant =
+                Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+            state.poll_background_tasks();
+            assert!(!state.ui.llm_loading);
+            assert_eq!(state.control.has_nn_suggestion(), ready);
+            assert_eq!(state.control.pid().kp, 1.0);
+        }
+        state.apply_nn_params();
+        assert_eq!(state.control.pid().kp, 0.0);
+        assert_eq!(state.control.pid().ki, 0.0);
+        assert_eq!(state.control.pid().kd, 0.0);
+        assert_eq!(state.ui.kp_text, "0.000");
     }
 
     #[test]

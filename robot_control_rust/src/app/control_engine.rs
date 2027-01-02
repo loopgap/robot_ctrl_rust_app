@@ -36,6 +36,7 @@ pub struct ControlEngine {
     pub nn_suggested_kp: f64,
     pub nn_suggested_ki: f64,
     pub nn_suggested_kd: f64,
+    nn_suggestion_ready: bool,
 }
 
 impl ControlEngine {
@@ -66,6 +67,7 @@ impl ControlEngine {
             nn_suggested_kp: 0.0,
             nn_suggested_ki: 0.0,
             nn_suggested_kd: 0.0,
+            nn_suggestion_ready: false,
         }
     }
 
@@ -179,12 +181,38 @@ impl ControlEngine {
         }
         let features = NeuralNetwork::extract_features(&errors);
         let output = self.nn.forward(&features);
-        self.nn_suggested_kp = output[0] * 5.0;
-        self.nn_suggested_ki = output[1] * 2.0;
-        self.nn_suggested_kd = output[2] * 1.0;
+        self.set_nn_suggestion(output[0] * 5.0, output[1] * 2.0, output[2]);
+    }
+
+    pub fn set_nn_suggestion(&mut self, kp: f64, ki: f64, kd: f64) -> bool {
+        if ![kp, ki, kd]
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1_000_000.0).contains(v))
+        {
+            return false;
+        }
+        self.nn_suggested_kp = kp;
+        self.nn_suggested_ki = ki;
+        self.nn_suggested_kd = kd;
+        self.nn_suggestion_ready = true;
+        true
+    }
+
+    pub fn has_nn_suggestion(&self) -> bool {
+        self.nn_suggestion_ready
+            && [
+                self.nn_suggested_kp,
+                self.nn_suggested_ki,
+                self.nn_suggested_kd,
+            ]
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1_000_000.0).contains(v))
     }
 
     pub fn apply_nn_params(&mut self) {
+        if !self.has_nn_suggestion() {
+            return;
+        }
         let kp = self.nn_suggested_kp;
         let ki = self.nn_suggested_ki;
         let kd = self.nn_suggested_kd;
@@ -541,6 +569,7 @@ mod tests {
         // Should be no-op with < 10 states
         engine.nn_suggest_params();
         assert_eq!(engine.nn_suggested_kp, 0.0);
+        assert!(!engine.has_nn_suggestion());
     }
 
     #[test]
@@ -557,19 +586,42 @@ mod tests {
         assert!(engine.nn_suggested_kp.is_finite());
         assert!(engine.nn_suggested_ki.is_finite());
         assert!(engine.nn_suggested_kd.is_finite());
+        assert!(engine.has_nn_suggestion());
     }
 
     #[test]
     fn test_apply_nn_params() {
         let mut engine = ControlEngine::new();
-        engine.nn_suggested_kp = 2.5;
-        engine.nn_suggested_ki = 0.25;
-        engine.nn_suggested_kd = 0.025;
+        assert!(engine.set_nn_suggestion(2.5, 0.25, 0.025));
         engine.apply_nn_params();
         let pid = engine.pid();
         assert_eq!(pid.kp, 2.5);
         assert_eq!(pid.ki, 0.25);
         assert_eq!(pid.kd, 0.025);
+    }
+
+    #[test]
+    fn nn_suggestions_require_generation_and_preserve_valid_zero_gains() {
+        let mut engine = ControlEngine::new();
+        engine.apply_nn_params();
+        assert_eq!(engine.pid().kp, 1.0);
+        assert!(!engine.has_nn_suggestion());
+        for invalid in [f64::NAN, f64::INFINITY, -1.0, 1_000_001.0] {
+            assert!(!engine.set_nn_suggestion(invalid, 0.0, 0.0));
+            assert!(!engine.has_nn_suggestion());
+        }
+        assert!(engine.set_nn_suggestion(0.0, 0.0, 0.0));
+        assert!(!engine.set_nn_suggestion(f64::NAN, 0.0, 0.0));
+        assert!(engine.has_nn_suggestion());
+        engine.apply_nn_params();
+        assert_eq!(
+            (engine.pid().kp, engine.pid().ki, engine.pid().kd),
+            (0.0, 0.0, 0.0)
+        );
+        engine.pid_mut().kp = 2.0;
+        engine.nn_suggested_kp = f64::NAN;
+        engine.apply_nn_params();
+        assert_eq!(engine.pid().kp, 2.0);
     }
     #[test]
     fn test_different_algorithms_produce_different_outputs() {
